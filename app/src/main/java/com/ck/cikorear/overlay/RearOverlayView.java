@@ -138,6 +138,7 @@ public final class RearOverlayView extends FrameLayout {
         if (active) {
             clockRevision++;
             lastPushedSongId = "";
+            settingsJson = "{}";
             if (screenOn) {
                 FoliaRender.power(webView, true);
             }
@@ -160,16 +161,7 @@ public final class RearOverlayView extends FrameLayout {
 
     /** MAML card pause/resume; mirrors screen state for the engine's RAF loop. */
     public void setScreenOn(boolean on) {
-        screenOn = on;
-        if (!active) {
-            return;
-        }
-        FoliaRender.power(webView, on);
-        if (on) {
-            startTicker();
-        } else {
-            stopTicker();
-        }
+        applyScreenState(on);
     }
 
     public void release() {
@@ -208,23 +200,36 @@ public final class RearOverlayView extends FrameLayout {
     @Override
     protected void onWindowVisibilityChanged(int visibility) {
         super.onWindowVisibilityChanged(visibility);
-        screenOn = visibility == VISIBLE;
-        if (active) {
-            FoliaRender.power(webView, screenOn);
-            if (screenOn) {
-                startTicker();
-            } else {
-                stopTicker();
-            }
-        }
+        applyScreenState(visibility == VISIBLE);
     }
 
     @Override
     public void onScreenStateChanged(int screenState) {
         super.onScreenStateChanged(screenState);
-        screenOn = screenState == SCREEN_STATE_ON;
-        if (active) {
-            FoliaRender.power(webView, screenOn);
+        applyScreenState(screenState == SCREEN_STATE_ON);
+    }
+
+    /**
+     * Single entry point for every screen-state source ({@code setScreenOn}, window visibility,
+     * panel power). {@code settings.aod} is only true while the panel is off, so a flip has to
+     * invalidate the cached settings JSON and push one frame <em>before</em> {@code power()} stops
+     * or restarts the RAF loop; otherwise a lit screen keeps rendering the degraded AOD motion.
+     */
+    private void applyScreenState(boolean on) {
+        boolean changed = screenOn != on;
+        screenOn = on;
+        if (!active) {
+            return;
+        }
+        if (changed) {
+            settingsJson = "{}";
+            pushFrame();
+        }
+        FoliaRender.power(webView, on);
+        if (on) {
+            startTicker();
+        } else {
+            stopTicker();
         }
     }
 
@@ -780,7 +785,7 @@ public final class RearOverlayView extends FrameLayout {
             json.put("style", settings.style);
             json.put("background", settings.background);
             json.put("fps", settings.fps);
-            json.put("aod", settings.aodEnabled);
+            json.put("aod", !screenOn && settings.aodEnabled);
             json.put("offsetMs", settings.offsetMs);
             json.put("textScale", (double) settings.textScale);
             json.put("nativeControls", settings.showNativeControls);
