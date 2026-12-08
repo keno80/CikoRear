@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- LSPosed module scope: only the Xiaomi secondary-display host. -->
+    <string-array name="xposed_scope">
+        <item>com.xiaomi.subscreencenter</item>
+    </string-array>
+</resources>

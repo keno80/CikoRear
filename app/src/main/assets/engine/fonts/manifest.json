@@ -1,0 +1,10 @@
+{
+  "noto-serif-sc-chinese-simplified-400-normal.woff2": {
+    "url": "https://cdn.jsdelivr.net/npm/@fontsource/noto-serif-sc@5.2.9/files/noto-serif-sc-chinese-simplified-400-normal.woff2",
+    "sha256": "7dd5aea2df4644e916c2eb558bc8ed6ad6d8925c2c8e251fe68f7206da211696"
+  },
+  "noto-serif-sc-chinese-simplified-500-normal.woff2": {
+    "url": "https://cdn.jsdelivr.net/npm/@fontsource/noto-serif-sc@5.2.9/files/noto-serif-sc-chinese-simplified-500-normal.woff2",
+    "sha256": "9d33cebe088055160f26452f32e80c7dfce67c160310fdbd8a1b16e547e0811e"
+  }
+}

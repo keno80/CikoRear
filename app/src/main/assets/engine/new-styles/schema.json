@@ -1,0 +1,515 @@
+{
+  "nebbia": {
+    "title": "雾笺",
+    "defaults": {
+      "render": {
+        "scale": "global",
+        "antialias": "global"
+      },
+      "appear": [
+        "write"
+      ],
+      "fade": [
+        "fog"
+      ],
+      "layouts": [
+        "ribbon",
+        "lines2",
+        "lines3",
+        "cross",
+        "pillar",
+        "header",
+        "badge",
+        "columns",
+        "orbit"
+      ],
+      "behind": "night",
+      "glass": "rain",
+      "scenery": [
+        "spot",
+        "buildings",
+        "lights",
+        "cars",
+        "road"
+      ],
+      "rain": "slant",
+      "credits": true,
+      "jitter": 0.6,
+      "warp": 0.6,
+      "mist": 0.75,
+      "hold": 1.2,
+      "refog": 4,
+      "strokeWidth": 0.09,
+      "writeSpeed": 1,
+      "doodle": 0.3,
+      "busSpeed": 1,
+      "neon": 1,
+      "spot": 0.5,
+      "spotX": 0.8,
+      "rainHit": 1,
+      "rainBig": 1,
+      "bump": 1,
+      "jellies": 16,
+      "jellySize": 1,
+      "bubbles": 0.6,
+      "dew": 1,
+      "dewSize": 1,
+      "dewGlint": 1,
+      "snow": 1,
+      "snowSize": 1,
+      "snowMelt": 1
+    },
+    "controls": [
+      {
+        "key": "behind",
+        "label": "窗景",
+        "type": "choice",
+        "default": "night",
+        "options": [
+          {
+            "value": "night",
+            "label": "雨夜街景"
+          },
+          {
+            "value": "aquarium",
+            "label": "梦海流萤"
+          },
+          {
+            "value": "backdrop",
+            "label": "背景"
+          }
+        ]
+      },
+      {
+        "key": "glass",
+        "label": "玻璃效果",
+        "type": "choice",
+        "default": "rain",
+        "options": [
+          {
+            "value": "rain",
+            "label": "雨窗"
+          },
+          {
+            "value": "dew",
+            "label": "凝露"
+          },
+          {
+            "value": "snow",
+            "label": "融雪"
+          }
+        ]
+      },
+      {
+        "key": "rain",
+        "label": "窗景降雨",
+        "type": "choice",
+        "default": "slant",
+        "options": [
+          {
+            "value": "slant",
+            "label": "斜着"
+          },
+          {
+            "value": "straight",
+            "label": "竖直"
+          },
+          {
+            "value": "off",
+            "label": "不下"
+          }
+        ]
+      },
+      {
+        "key": "appear",
+        "label": "出现",
+        "type": "singleChoice",
+        "default": [
+          "write"
+        ],
+        "minimum": 1,
+        "options": [
+          {
+            "value": "write",
+            "label": "手指书写"
+          },
+          {
+            "value": "fade",
+            "label": "慢慢显现"
+          },
+          {
+            "value": "breath",
+            "label": "哈气后书写"
+          }
+        ]
+      },
+      {
+        "key": "fade",
+        "label": "消失",
+        "type": "singleChoice",
+        "default": [
+          "fog"
+        ],
+        "minimum": 1,
+        "options": [
+          {
+            "value": "fog",
+            "label": "慢慢起雾"
+          },
+          {
+            "value": "fingers",
+            "label": "手指抹掉"
+          }
+        ]
+      },
+      {
+        "key": "layouts",
+        "label": "构图",
+        "type": "multiChoice",
+        "default": [
+          "ribbon",
+          "lines2",
+          "lines3",
+          "cross",
+          "pillar",
+          "header",
+          "badge",
+          "columns",
+          "orbit"
+        ],
+        "minimum": 1,
+        "options": [
+          {
+            "value": "ribbon",
+            "label": "横条"
+          },
+          {
+            "value": "lines2",
+            "label": "两行错落"
+          },
+          {
+            "value": "lines3",
+            "label": "三行错落"
+          },
+          {
+            "value": "cross",
+            "label": "十字"
+          },
+          {
+            "value": "pillar",
+            "label": "竖柱"
+          },
+          {
+            "value": "header",
+            "label": "刊头"
+          },
+          {
+            "value": "badge",
+            "label": "徽章"
+          },
+          {
+            "value": "columns",
+            "label": "竖排几列"
+          },
+          {
+            "value": "orbit",
+            "label": "环绕"
+          }
+        ]
+      },
+      {
+        "key": "scenery",
+        "label": "窗外显示",
+        "type": "multiChoice",
+        "default": [
+          "spot",
+          "buildings",
+          "lights",
+          "cars",
+          "road"
+        ],
+        "minimum": 0,
+        "options": [
+          {
+            "value": "spot",
+            "label": "聚光灯"
+          },
+          {
+            "value": "buildings",
+            "label": "楼群"
+          },
+          {
+            "value": "lights",
+            "label": "光斑"
+          },
+          {
+            "value": "cars",
+            "label": "车灯"
+          },
+          {
+            "value": "road",
+            "label": "马路"
+          }
+        ]
+      },
+      {
+        "key": "jitter",
+        "label": "笔迹倾斜",
+        "type": "number",
+        "default": 0.6,
+        "min": 0,
+        "max": 1.5,
+        "step": 0.05
+      },
+      {
+        "key": "warp",
+        "label": "笔迹变形",
+        "type": "number",
+        "default": 0.6,
+        "min": 0,
+        "max": 1.5,
+        "step": 0.05
+      },
+      {
+        "key": "mist",
+        "label": "雾气浓度",
+        "type": "number",
+        "default": 0.75,
+        "min": 0.2,
+        "max": 1,
+        "step": 0.01
+      },
+      {
+        "key": "hold",
+        "label": "歌词保留时长",
+        "type": "number",
+        "default": 1.2,
+        "min": 0,
+        "max": 6,
+        "step": 0.1
+      },
+      {
+        "key": "refog",
+        "label": "重新起雾时长",
+        "type": "number",
+        "default": 4,
+        "min": 0.5,
+        "max": 12,
+        "step": 0.5
+      },
+      {
+        "key": "strokeWidth",
+        "label": "笔画粗细",
+        "type": "number",
+        "default": 0.09,
+        "min": 0.04,
+        "max": 0.16,
+        "step": 0.005
+      },
+      {
+        "key": "writeSpeed",
+        "label": "书写速度",
+        "type": "number",
+        "default": 1,
+        "min": 0.4,
+        "max": 2.5,
+        "step": 0.05
+      },
+      {
+        "key": "doodle",
+        "label": "句尾图标概率",
+        "type": "number",
+        "default": 0.3,
+        "min": 0,
+        "max": 1,
+        "step": 0.05
+      },
+      {
+        "key": "busSpeed",
+        "label": "窗景移动速度",
+        "type": "number",
+        "default": 1,
+        "min": 0,
+        "max": 3,
+        "step": 0.05
+      },
+      {
+        "key": "neon",
+        "label": "霓虹强度",
+        "type": "number",
+        "default": 1,
+        "min": 0,
+        "max": 2,
+        "step": 0.05
+      },
+      {
+        "key": "spot",
+        "label": "聚光灯强度",
+        "type": "number",
+        "default": 0.5,
+        "min": 0,
+        "max": 2,
+        "step": 0.05
+      },
+      {
+        "key": "spotX",
+        "label": "聚光灯水平位置",
+        "type": "number",
+        "default": 0.8,
+        "min": 0,
+        "max": 1,
+        "step": 0.01
+      },
+      {
+        "key": "rainHit",
+        "label": "雨点密度",
+        "type": "number",
+        "default": 1,
+        "min": 0,
+        "max": 3,
+        "step": 0.05
+      },
+      {
+        "key": "rainBig",
+        "label": "大雨点强度",
+        "type": "number",
+        "default": 1,
+        "min": 0,
+        "max": 2,
+        "step": 0.05
+      },
+      {
+        "key": "bump",
+        "label": "颠簸强度",
+        "type": "number",
+        "default": 1,
+        "min": 0,
+        "max": 2.5,
+        "step": 0.05
+      },
+      {
+        "key": "jellies",
+        "label": "水母数",
+        "type": "number",
+        "default": 16,
+        "min": 0,
+        "max": 24,
+        "step": 1
+      },
+      {
+        "key": "jellySize",
+        "label": "水母尺寸",
+        "type": "number",
+        "default": 1,
+        "min": 0.5,
+        "max": 1.8,
+        "step": 0.05
+      },
+      {
+        "key": "bubbles",
+        "label": "气泡数",
+        "type": "number",
+        "default": 0.6,
+        "min": 0,
+        "max": 1,
+        "step": 0.05
+      },
+      {
+        "key": "dew",
+        "label": "凝露密度",
+        "type": "number",
+        "default": 1,
+        "min": 0,
+        "max": 1.5,
+        "step": 0.05
+      },
+      {
+        "key": "dewSize",
+        "label": "凝露水珠尺寸",
+        "type": "number",
+        "default": 1,
+        "min": 0.5,
+        "max": 2,
+        "step": 0.05
+      },
+      {
+        "key": "dewGlint",
+        "label": "凝露高光",
+        "type": "number",
+        "default": 1,
+        "min": 0,
+        "max": 2,
+        "step": 0.05
+      },
+      {
+        "key": "snow",
+        "label": "积雪密度",
+        "type": "number",
+        "default": 1,
+        "min": 0,
+        "max": 3,
+        "step": 0.05
+      },
+      {
+        "key": "snowSize",
+        "label": "雪花尺寸",
+        "type": "number",
+        "default": 1,
+        "min": 0.5,
+        "max": 2,
+        "step": 0.05
+      },
+      {
+        "key": "snowMelt",
+        "label": "融雪速度",
+        "type": "number",
+        "default": 1,
+        "min": 0.25,
+        "max": 3,
+        "step": 0.05
+      },
+      {
+        "key": "credits",
+        "label": "片尾写曲名和歌手",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "render.scale",
+        "label": "渲染分辨率",
+        "type": "choice",
+        "default": "global",
+        "options": [
+          {
+            "value": "global",
+            "label": "跟随画布"
+          },
+          {
+            "value": 0.5,
+            "label": "50%"
+          },
+          {
+            "value": 0.75,
+            "label": "75%"
+          },
+          {
+            "value": 1,
+            "label": "100%"
+          },
+          {
+            "value": 1.25,
+            "label": "125%"
+          },
+          {
+            "value": 1.5,
+            "label": "150%"
+          },
+          {
+            "value": 2,
+            "label": "200%"
+          }
+        ]
+      }
+    ]
+  }
+}

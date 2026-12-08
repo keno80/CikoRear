@@ -1,0 +1,1 @@
+import{hr as e}from"./noLyricLines-BKI3KXEv.js";import{t}from"./GridViewSettingsSection-BxnxIYin.js";var n=e();function r(e){return(0,n.jsx)(`div`,{className:`flex h-full justify-center overflow-y-auto px-4 py-8`,children:(0,n.jsx)(`div`,{className:`w-full max-w-lg self-start`,children:(0,n.jsx)(t,{...e})})})}export{r as default};

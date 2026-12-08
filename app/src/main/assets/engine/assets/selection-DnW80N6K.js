@@ -1,0 +1,1 @@
+import{B as e}from"./providerRegistry-DkmxQFDs.js";var t=()=>{let t=e.getState();return t.scripts.find(e=>e.id===t.activeId)??null},n=e=>e.startsWith(`lx-`)?e.slice(3):{netease:`wy`,qq:`tx`,kugou:`kg`,kuwo:`kw`,migu:`mg`}[e];export{t as n,n as t};

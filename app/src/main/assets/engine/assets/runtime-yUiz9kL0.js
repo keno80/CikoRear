@@ -1,0 +1,1 @@
+var e=()=>{if(typeof window>`u`)return!1;let e=window.Capacitor;return e?.getPlatform?.()===`android`||e?.isNativePlatform?.()===!0};export{e as t};

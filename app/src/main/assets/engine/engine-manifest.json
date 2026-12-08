@@ -1,0 +1,60 @@
+{
+  "sourceApk": "Tingyu-Android-v1.3.34(1).apk",
+  "sha256": "380e9cca637303a891d6c8c1a965c1862d97d66363a2956e137f79bd2858b3fa",
+  "modeIds": [
+    "cadenza",
+    "claddagh",
+    "classic",
+    "diorama",
+    "fume",
+    "hanabi",
+    "lumiere",
+    "monet",
+    "nebbia",
+    "partita",
+    "pendolo",
+    "sonnet",
+    "still",
+    "tempera",
+    "tilt"
+  ],
+  "upstreamModeIds": [
+    "cadenza",
+    "cappella",
+    "claddagh",
+    "classic",
+    "diorama",
+    "fume",
+    "hanabi",
+    "lumiere",
+    "monet",
+    "partita",
+    "pendolo",
+    "sonnet",
+    "still",
+    "tempera",
+    "tilt"
+  ],
+  "assetCount": 1963,
+  "imports": {
+    "react": "./assets/lucide-icons-BUtjWtyt.js",
+    "runtime": "./assets/noLyricLines-BKI3KXEv.js",
+    "motion": "./assets/motionSignals-Bz-B0jGP.js",
+    "renderer": "./assets/VisualizerRenderer-Czg1ovtt.js",
+    "backgrounds": "./assets/registry-B9L3VfMo.js",
+    "settings": "./assets/useVisualizerSettingsStore-BZXY1lZ9.js",
+    "surface": "./assets/visualizerSurface-C0WEtEsN.js"
+  },
+  "upstream": "https://github.com/chthollyphile/folia-major",
+  "androidReference": "https://github.com/huleixin/folia-rear-lyrics",
+  "additionalUpstream": {
+    "repository": "https://github.com/chthollyphile/folia-major",
+    "revision": "bd5322269ce3cf3283c43f32684afe9e47cb740d",
+    "modes": [
+      "nebbia"
+    ],
+    "removedModes": [
+      "machi"
+    ]
+  }
+}

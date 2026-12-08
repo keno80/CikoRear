@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN" data-folia-surface="folia-module-card">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' data: blob:; worker-src 'self' blob:">
+  <link rel="stylesheet" href="./assets/src-BnR7NUrs.css">
+  <link rel="stylesheet" href="./rear.css">
+  <title>Folia renderer</title><link rel="icon" href="data:,">
+  <script>
+  (()=>{
+    const parameters=new URLSearchParams(location.search).has('parameters');
+    if(!parameters&&!new URLSearchParams(location.search).has('background'))document.documentElement.dataset.foliaSurface='rear-lyrics-panel';
+    const ratio=window.devicePixelRatio||1,meta=document.querySelector('meta[name="viewport"]');
+    let native=null;try{native=JSON.parse(window.FoliaBridge?.viewport?.()||'null')}catch{}
+    window.FoliaViewport={resize(width,height){
+      if(parameters)return;
+      const next=`width=${Math.max(1,Math.round(width))},user-scalable=no`;
+      if(meta.content!==next)meta.content=next;
+      window.__foliaPhysicalPanel={width,height};
+    }};
+    if(!parameters){
+      const visual=window.visualViewport;
+      window.FoliaViewport.resize(native?.width||(innerWidth*(visual?.scale||1)*ratio),native?.height||(innerHeight*(visual?.scale||1)*ratio));
+      // Canvas pixels match physical panel pixels, independently of Android's UI density.
+      Object.defineProperty(window,'devicePixelRatio',{get:()=>1,configurable:true});
+    }
+  })();
+  </script>
+  <script src="./frame-budget.js"></script>
+</head>
+<body><div id="root"></div><script type="module" src="./rear.js"></script></body>
+</html>

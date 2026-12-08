@@ -1,0 +1,10 @@
+[versions]
+# Pinned to the versions already cached on this machine (see Ciko) to avoid downloads.
+agp = "9.4.1"
+xposed = "82"
+
+[libraries]
+xposed-api = { group = "de.robv.android.xposed", name = "api", version.ref = "xposed" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }

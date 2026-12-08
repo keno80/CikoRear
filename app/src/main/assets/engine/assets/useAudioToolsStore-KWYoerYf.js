@@ -1,0 +1,1 @@
+import{t as e}from"./react-D6ULZH5M.js";var t={standard:`标准`,high:`高品质`,lossless:`无损`,hires:`Hi-Res`},n=e(e=>({open:!1,switching:!1,error:``,actual:null,request:null,show:()=>e({open:!0,error:``}),close:()=>e({open:!1}),switchQuality:t=>e({request:{quality:t,id:Date.now()},error:``})}));export{n,t};
