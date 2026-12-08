@@ -36,10 +36,23 @@ public final class MamlRearHook {
     private static final String TAG = "CikoRear";
     private static final String TARGET_PKG = "com.ck.ciko";
     private static final String MAML_VIEW = "com.miui.maml.component.MamlView";
+    private static final String SCREEN_ELEMENT_ROOT = "com.miui.maml.ScreenElementRoot";
     private static final String MUSIC_ELEMENT = "com.miui.maml.elements.MusicControlScreenElement";
+    /**
+     * SubScreenCenter_MamlWidget.E2.i.e(boolean) also writes {@code aod_desk_state} ("1"/"0") and
+     * then sends exactly these two commands through {@code MamlView.sendCommand(String)}; the
+     * panel stays ON and {@code onPause()} is never called, so this is the only AOD signal.
+     */
+    private static final String CMD_ENTER_AOD = "enterAod";
+    private static final String CMD_EXIT_AOD = "exitAod";
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final Map<Object, RearOverlayView> OVERLAYS =
+            Collections.synchronizedMap(new WeakHashMap<>());
+    private static final Map<Object, RearOverlayView> ROOTS =
+            Collections.synchronizedMap(new WeakHashMap<>());
+    /** Last AOD command seen per MamlView, replayed when the overlay mounts late. */
+    private static final Map<Object, Boolean> AOD_STATE =
             Collections.synchronizedMap(new WeakHashMap<>());
     private static final Set<Object> ELEMENTS =
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
@@ -54,6 +67,7 @@ public final class MamlRearHook {
 
     public static void install(ClassLoader classLoader) {
         hookMamlView(classLoader);
+        hookScreenElementRoot(classLoader);
         hookMusicElement(classLoader);
         startPoller();
     }
@@ -95,12 +109,80 @@ public final class MamlRearHook {
                 }
             }
         });
+        hookAll(cls, "sendCommand", new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) {
+                if (param.args == null || param.args.length == 0
+                        || !(param.args[0] instanceof String)) {
+                    return;
+                }
+                onMamlCommand(param.thisObject, (String) param.args[0]);
+            }
+        });
         hookAll(cls, "onDestroy", new XC_MethodHook() {
             @Override
             protected void beforeHookedMethod(MethodHookParam param) {
                 removeOverlay(param.thisObject);
             }
         });
+    }
+
+    /**
+     * Fallback for firmware that reimplements {@code MamlView.sendCommand} without calling it:
+     * the MAML root receives the same command string.
+     */
+    private static void hookScreenElementRoot(ClassLoader classLoader) {
+        Class<?> cls = XposedHelpers.findClassIfExists(SCREEN_ELEMENT_ROOT, classLoader);
+        if (cls == null) {
+            Log.w(TAG, "ScreenElementRoot not found");
+            return;
+        }
+        hookAll(cls, "onCommand", new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) {
+                if (param.args == null || param.args.length == 0
+                        || !(param.args[0] instanceof String)) {
+                    return;
+                }
+                RearOverlayView overlay;
+                synchronized (ROOTS) {
+                    overlay = ROOTS.get(param.thisObject);
+                }
+                if (overlay == null) {
+                    return;
+                }
+                // Silent: on this firmware MamlView#sendCommand already logged the same command,
+                // and this hook exists only for builds that dispatch without going through it.
+                onAodCommand(overlay, (String) param.args[0], false);
+            }
+        });
+    }
+
+    private static void onMamlCommand(Object mamlView, String cmd) {
+        boolean inAod;
+        if (CMD_ENTER_AOD.equals(cmd)) {
+            inAod = true;
+        } else if (CMD_EXIT_AOD.equals(cmd)) {
+            inAod = false;
+        } else {
+            return;
+        }
+        AOD_STATE.put(mamlView, inAod);
+        RearOverlayView overlay = OVERLAYS.get(mamlView);
+        if (overlay != null) {
+            onAodCommand(overlay, cmd, true);
+        }
+    }
+
+    private static void onAodCommand(RearOverlayView overlay, String cmd, boolean log) {
+        if (!CMD_ENTER_AOD.equals(cmd) && !CMD_EXIT_AOD.equals(cmd)) {
+            return;
+        }
+        boolean inAod = CMD_ENTER_AOD.equals(cmd);
+        if (log) {
+            Log.i(TAG, "system AOD -> " + inAod + " cmd=" + cmd);
+        }
+        MAIN.post(() -> overlay.setInAod(inAod));
     }
 
     private static void scheduleMount(Object mamlView, int attempt) {
@@ -163,7 +245,12 @@ public final class MamlRearHook {
         container.addView(overlay, new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         OVERLAYS.put(mamlView, overlay);
+        ROOTS.put(root, overlay);
         ELEMENTS.add(element);
+        Boolean knownAod = AOD_STATE.get(mamlView);
+        if (knownAod != null && knownAod) {
+            overlay.setInAod(true);
+        }
         Log.i(TAG, "overlay mounted on display " + view.getDisplay().getDisplayId());
         applyActive(activePackage, activeController);
         return true;
@@ -171,8 +258,12 @@ public final class MamlRearHook {
 
     private static void removeOverlay(Object mamlView) {
         RearOverlayView overlay = OVERLAYS.remove(mamlView);
+        AOD_STATE.remove(mamlView);
         if (overlay == null) {
             return;
+        }
+        synchronized (ROOTS) {
+            ROOTS.values().remove(overlay);
         }
         ViewGroup parent = (ViewGroup) overlay.getParent();
         if (parent != null) {

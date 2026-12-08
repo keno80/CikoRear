@@ -68,6 +68,17 @@ public final class RearOverlayView extends FrameLayout {
     private static final String LYRIC_INFO_KEY = "lyricInfo";
 
     private static final long TICK_MS = 100L;
+    /** Slower tick while the panel sits in system AOD: fewer WebView crossings, less power. */
+    private static final long TICK_AOD_MS = 500L;
+    private static final int FPS_AOD = 12;
+    /**
+     * Dim the engine while the panel is in system AOD. On an OLED panel a dim image barely lights
+     * the pixels, so this is both the burn-in guard and the low-power path; it also gives a clear
+     * contrast against the full-brightness lit-screen state.
+     */
+    private static final float AOD_ALPHA = 0.32f;
+    /** OLED-friendly background used only in AOD: no cover-driven shader, the panel stays black. */
+    private static final String AOD_BACKGROUND = "common";
     private static final long DOUBLE_TAP_MS = 260L;
     /** Measured on Xiaomi 17 Pro Max: left camera cutout ≈ 296 / 976. */
     private static final float DEFAULT_SAFE_LEFT = 296f / 976f;
@@ -89,6 +100,11 @@ public final class RearOverlayView extends FrameLayout {
     /** Engine drew its first frame and resumed RAF (bridge {@code ready}). */
     private boolean engineReady;
     private boolean screenOn = true;
+    /**
+     * System back-screen AOD (MAML {@code enterAod} / {@code exitAod}). The panel stays ON and
+     * {@code onPause()} never fires, so this is independent of {@link #screenOn}.
+     */
+    private boolean inAod;
     private boolean ticking;
 
     private String trackKey = "";
@@ -142,6 +158,7 @@ public final class RearOverlayView extends FrameLayout {
             if (screenOn) {
                 FoliaRender.power(webView, true);
             }
+            applyAodPresentation();
             startTicker();
             pushFrame();
         } else {
@@ -162,6 +179,55 @@ public final class RearOverlayView extends FrameLayout {
     /** MAML card pause/resume; mirrors screen state for the engine's RAF loop. */
     public void setScreenOn(boolean on) {
         applyScreenState(on);
+    }
+
+    /**
+     * System AOD transitions arrive as MAML commands while the panel stays ON, so they are tracked
+     * separately from {@link #screenOn}. AOD is the only state that dims the engine and slows the
+     * ticker without stopping it: {@code power(false)} would freeze the lyrics completely.
+     */
+    public void setInAod(boolean value) {
+        if (inAod == value) {
+            return;
+        }
+        inAod = value;
+        settingsJson = "{}";
+        Log.i(TAG, "inAod=" + value + " screenOn=" + screenOn);
+        if (!active) {
+            return;
+        }
+        applyAodPresentation();
+        if (screenOn) {
+            restartTicker();
+        }
+        if (effectiveAod()) {
+            // Entering AOD: the reduced-motion settings must reach the engine now, the next tick
+            // is up to 500 ms away. The exit frame is pushed by applyAodPresentation().
+            pushFrame();
+        }
+    }
+
+    private boolean effectiveAod() {
+        return (inAod || !screenOn) && settings.aodEnabled;
+    }
+
+    /**
+     * Visual side of AOD: dim the engine and drop the native transport bar. The engine is dimmed
+     * only after {@code ready}, otherwise the pre-boot transparent WebView would flash a dimmed
+     * black rectangle over the native card.
+     */
+    private void applyAodPresentation() {
+        boolean aod = effectiveAod();
+        WebView view = webView;
+        if (view != null && engineReady) {
+            view.animate().alpha(aod ? AOD_ALPHA : 1f).setDuration(aod ? 300 : 180).start();
+        }
+        updateControlsVisibility();
+        if (!aod) {
+            // Leaving AOD restores full brightness and full motion; push at once so the engine
+            // stops painting the reduced-motion frame instead of waiting for the next tick.
+            pushFrame();
+        }
     }
 
     public void release() {
@@ -267,6 +333,9 @@ public final class RearOverlayView extends FrameLayout {
         settingsJson = "{}";
         trackKey = "";
         updateControlsVisibility();
+        if (active) {
+            applyAodPresentation();
+        }
         if (active && screenOn) {
             FoliaRender.power(webView, true);
         }
@@ -392,7 +461,7 @@ public final class RearOverlayView extends FrameLayout {
     }
 
     private void updateControlsVisibility() {
-        boolean visible = active && settings.showNativeControls;
+        boolean visible = active && settings.showNativeControls && !effectiveAod();
         if (controlsBar != null) {
             controlsBar.setVisibility(visible ? VISIBLE : GONE);
         }
@@ -667,6 +736,19 @@ public final class RearOverlayView extends FrameLayout {
         main.removeCallbacks(tick);
     }
 
+    /** Re-arms the ticker so an AOD flip takes effect without waiting out the old cadence. */
+    private void restartTicker() {
+        if (!ticking) {
+            return;
+        }
+        main.removeCallbacks(tick);
+        main.post(tick);
+    }
+
+    private long tickDelay() {
+        return effectiveAod() ? TICK_AOD_MS : TICK_MS;
+    }
+
     private final Runnable tick = new Runnable() {
         @Override
         public void run() {
@@ -674,7 +756,7 @@ public final class RearOverlayView extends FrameLayout {
                 return;
             }
             pushFrame();
-            main.postDelayed(this, TICK_MS);
+            main.postDelayed(this, tickDelay());
         }
     };
 
@@ -781,14 +863,18 @@ public final class RearOverlayView extends FrameLayout {
 
     private JSONObject buildSettingsJson() {
         JSONObject json = new JSONObject();
+        boolean aod = effectiveAod();
         try {
             json.put("style", settings.style);
-            json.put("background", settings.background);
-            json.put("fps", settings.fps);
-            json.put("aod", !screenOn && settings.aodEnabled);
+            // In AOD the cover-driven shader background is swapped for the plain OLED black one:
+            // continuous color animation is the single largest power and burn-in cost.
+            json.put("background", aod ? AOD_BACKGROUND : settings.background);
+            json.put("fps", aod ? FPS_AOD : settings.fps);
+            json.put("aod", aod);
+            json.put("reducedMotion", aod);
             json.put("offsetMs", settings.offsetMs);
             json.put("textScale", (double) settings.textScale);
-            json.put("nativeControls", settings.showNativeControls);
+            json.put("nativeControls", settings.showNativeControls && !aod);
             json.put("readingBox", readingBox());
         } catch (Throwable ignored) {
             // Primitive values only.
@@ -964,7 +1050,8 @@ public final class RearOverlayView extends FrameLayout {
                 WebView view = webView;
                 if (view != null) {
                     view.setBackgroundColor(Color.BLACK);
-                    view.animate().alpha(1f).setDuration(200).start();
+                    view.animate().alpha(effectiveAod() ? AOD_ALPHA : 1f)
+                            .setDuration(200).start();
                 }
                 pushFrame();
             });

@@ -27,6 +27,7 @@ import com.ck.cikorear.config.SettingsStore;
 import com.ck.cikorear.ui.Md3Switch;
 import com.ck.cikorear.ui.OptionSheet;
 import com.ck.cikorear.ui.Palette;
+import com.ck.cikorear.ui.RearPreviewView;
 import com.ck.cikorear.ui.Ui;
 
 import java.util.ArrayList;
@@ -58,6 +59,8 @@ public class MainActivity extends Activity {
     private Md3Switch doubleTapSwitch;
     private Md3Switch aodSwitch;
     private Md3Switch controlsSwitch;
+    /** Always-on rear-screen preview running the real Folia engine with a looping demo track. */
+    private RearPreviewView previewView;
     /** Live option sheet, dismissed in {@link #onDestroy()} so a rotation cannot leak its window. */
     private Dialog sheet;
 
@@ -72,6 +75,7 @@ public class MainActivity extends Activity {
         edgeToEdge();
         binding = false;
         syncControls();
+        refreshPreview();
     }
 
     @Override
@@ -82,6 +86,18 @@ public class MainActivity extends Activity {
         }
         settings = SettingsStore.load(this);
         syncControls();
+        refreshPreview();
+        if (previewView != null) {
+            previewView.onResume();
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        if (previewView != null) {
+            previewView.onPause();
+        }
+        super.onPause();
     }
 
     @Override
@@ -89,6 +105,9 @@ public class MainActivity extends Activity {
         if (sheet != null) {
             sheet.dismiss();
             sheet = null;
+        }
+        if (previewView != null) {
+            previewView.release();
         }
         super.onDestroy();
     }
@@ -118,6 +137,36 @@ public class MainActivity extends Activity {
     // ---------------------------------------------------------------- layout
 
     private View buildContent() {
+        // Vertical split: fixed title + live preview on top, scrollable settings below.
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(colors.background);
+        root.setClipToPadding(false);
+        root.setOnApplyWindowInsetsListener((view, insets) -> {
+            Insets bars = insets.getInsets(WindowInsets.Type.systemBars());
+            view.setPadding(bars.left, Ui.dp(this, 14) + bars.top, bars.right, 0);
+            return insets;
+        });
+
+        LinearLayout fixed = new LinearLayout(this);
+        fixed.setOrientation(LinearLayout.VERTICAL);
+
+        View header = headerRow();
+        header.setPadding(Ui.dp(this, 20), 0, Ui.dp(this, 20), 0);
+        fixed.addView(header, matchWrap(0));
+
+        previewView = new RearPreviewView(this);
+        LinearLayout.LayoutParams previewParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        previewParams.leftMargin = Ui.dp(this, 16);
+        previewParams.rightMargin = Ui.dp(this, 16);
+        previewParams.topMargin = Ui.dp(this, 8);
+        previewParams.bottomMargin = Ui.dp(this, 8);
+        fixed.addView(previewView, previewParams);
+
+        root.addView(fixed, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(colors.background);
         scroll.setFillViewport(true);
@@ -131,18 +180,16 @@ public class MainActivity extends Activity {
         scroll.addView(column, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // Consume the system bars on the scroll container so the title clears the status bar and
-        // the last card clears the gesture bar while the content still scrolls behind both.
-        final int insetTop = Ui.dp(this, 14);
+        // The fixed header consumes the status bar; the scroll view only needs the gesture inset.
         final int insetBottom = Ui.dp(this, 28);
         scroll.setOnApplyWindowInsetsListener((view, insets) -> {
             Insets bars = insets.getInsets(WindowInsets.Type.systemBars());
-            view.setPadding(bars.left, insetTop + bars.top, bars.right, insetBottom + bars.bottom);
+            view.setPadding(0, 0, 0, insetBottom + bars.bottom);
             return insets;
         });
 
-        column.addView(headerRow(), matchWrap(4));
-        column.addView(statusCard(), matchWrap(18));
+        root.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         sectionTitle(column, "播放外观");
         LinearLayout look = newGroup();
@@ -170,6 +217,7 @@ public class MainActivity extends Activity {
                 if (fromUser) {
                     persist();
                 }
+                refreshPreview();
             }
         });
 
@@ -188,6 +236,7 @@ public class MainActivity extends Activity {
                 if (fromUser) {
                     persist();
                 }
+                refreshPreview();
             }
         });
 
@@ -197,21 +246,25 @@ public class MainActivity extends Activity {
                 "逐行显示翻译文本", settings.showTranslation, value -> {
                     settings = settings.withShowTranslation(value);
                     persist();
+                    refreshPreview();
                 });
         doubleTapSwitch = toggleRow(display, 1, 4, R.drawable.ic_double_tap, "双击切换样式",
                 "在背屏上双击循环风格", settings.doubleTapSwitchStyle, value -> {
                     settings = settings.withDoubleTapSwitchStyle(value);
                     persist();
+                    refreshPreview();
                 });
         aodSwitch = toggleRow(display, 2, 4, R.drawable.ic_aod, "息屏 AOD 降帧",
                 "仅息屏时降级动效", settings.aodEnabled, value -> {
                     settings = settings.withAodEnabled(value);
                     persist();
+                    refreshPreview();
                 });
         controlsSwitch = toggleRow(display, 3, 4, R.drawable.ic_controls, "显示原生播控按钮",
                 "在背屏底部绘制播放控制", settings.showNativeControls, value -> {
                     settings = settings.withShowNativeControls(value);
                     persist();
+                    refreshPreview();
                 });
         column.addView(display, matchWrap(0));
 
@@ -222,7 +275,7 @@ public class MainActivity extends Activity {
         footer.setPadding(0, Ui.dp(this, 26), 0, Ui.dp(this, 10));
         column.addView(footer, matchWrap(0));
 
-        return scroll;
+        return root;
     }
 
     private View headerRow() {
@@ -243,23 +296,6 @@ public class MainActivity extends Activity {
         scope.setPadding(Ui.dp(this, 11), Ui.dp(this, 5), Ui.dp(this, 11), Ui.dp(this, 5));
         row.addView(scope);
         return row;
-    }
-
-    private View statusCard() {
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.HORIZONTAL);
-        card.setGravity(Gravity.CENTER_VERTICAL);
-        card.setBackground(Ui.shape(this, colors.primaryContainer,
-                new float[]{22f, 22f, 22f, 22f}));
-        card.setPadding(Ui.dp(this, 18), Ui.dp(this, 15),
-                Ui.dp(this, 18), Ui.dp(this, 15));
-
-        TextView body = Ui.text(this, "仅接管 Ciko · 作用域仅勾选小米背屏服务", 13f,
-                colors.onPrimaryContainer, Ui.medium());
-        body.setLineSpacing(Ui.dp(this, 3), 1f);
-        card.addView(body, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        return card;
     }
 
     private void sectionTitle(LinearLayout column, String label) {
@@ -450,6 +486,7 @@ public class MainActivity extends Activity {
         sheet = OptionSheet.show(this, colors, "歌词样式", labels, selected, index -> {
             settings = settings.withStyle(RearSettings.STYLES.get(index));
             persist();
+            refreshPreview();
             if (styleValue != null) {
                 styleValue.setText(labels.get(index));
             }
@@ -465,6 +502,7 @@ public class MainActivity extends Activity {
         sheet = OptionSheet.show(this, colors, "动态背景", labels, selected, index -> {
             settings = settings.withBackground(RearSettings.BACKGROUNDS.get(index));
             persist();
+            refreshPreview();
             if (backgroundValue != null) {
                 backgroundValue.setText(labels.get(index));
             }
@@ -479,6 +517,7 @@ public class MainActivity extends Activity {
         sheet = OptionSheet.show(this, colors, "刷新率上限", labels, selected, index -> {
             settings = settings.withFps(index == 1 ? 60 : 30);
             persist();
+            refreshPreview();
             if (fpsValue != null) {
                 fpsValue.setText(fpsLabel(settings.fps));
             }
@@ -528,6 +567,13 @@ public class MainActivity extends Activity {
     private void persist() {
         SettingsStore.save(this, settings);
         getContentResolver().notifyChange(SettingsProvider.URI, null);
+    }
+
+    /** Pushes the current settings into the fixed preview card without leaving the page. */
+    private void refreshPreview() {
+        if (previewView != null) {
+            previewView.applySettings(settings);
+        }
     }
 
     private static String fpsLabel(int fps) {

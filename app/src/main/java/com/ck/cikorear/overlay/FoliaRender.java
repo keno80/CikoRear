@@ -8,20 +8,20 @@ import android.webkit.WebView;
  * Thin wrapper over the engine's {@code window.FoliaRender} surface. Every call is marshalled to
  * the main thread because {@link WebView#evaluateJavascript} is main-thread only.
  */
-final class FoliaRender {
+public final class FoliaRender {
 
     private FoliaRender() {
     }
 
-    static void accept(WebView view, String payloadJson) {
+    public static void accept(WebView view, String payloadJson) {
         eval(view, "window.FoliaRender&&window.FoliaRender.accept(" + payloadJson + ")");
     }
 
-    static void power(WebView view, boolean on) {
+    public static void power(WebView view, boolean on) {
         eval(view, "window.FoliaRender&&window.FoliaRender.power(" + on + ")");
     }
 
-    static void controls(WebView view, String geometryJson) {
+    public static void controls(WebView view, String geometryJson) {
         eval(view, "window.FoliaRender&&window.FoliaRender.controls(" + geometryJson + ")");
     }
 
