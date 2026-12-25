@@ -4,12 +4,15 @@ import android.content.Context;
 import android.media.session.MediaController;
 import android.media.session.MediaSessionManager;
 import android.media.session.PlaybackState;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
 
+import com.ck.cikorear.config.HookStatus;
+import com.ck.cikorear.config.SettingsProvider;
 import com.ck.cikorear.overlay.RearOverlayView;
 
 import java.lang.reflect.Method;
@@ -62,7 +65,25 @@ public final class MamlRearHook {
     private static boolean sessionWatcherStarted;
     private static boolean pollerStarted;
 
+    private static volatile boolean hookLoaded;
+    private static volatile boolean mamlHooked;
+    private static volatile boolean overlayMounted;
+    private static String lastReportedSignature;
+
     private MamlRearHook() {
+    }
+
+    public static boolean isMamlHooked() {
+        return mamlHooked;
+    }
+
+    public static boolean isOverlayMounted() {
+        return overlayMounted;
+    }
+
+    /** Called by the Xposed entry once hook installation has finished. */
+    public static void markHookLoaded() {
+        hookLoaded = true;
     }
 
     public static void install(ClassLoader classLoader) {
@@ -80,18 +101,21 @@ public final class MamlRearHook {
             Log.w(TAG, "MamlView not found");
             return;
         }
-        hookAll(cls, "onAttachedToWindow", new XC_MethodHook() {
+        int hooked = 0;
+        hooked += hookAll(cls, "onAttachedToWindow", new XC_MethodHook() {
             @Override
             protected void afterHookedMethod(MethodHookParam param) {
                 Object target = param.thisObject;
                 if (!(target instanceof View)) {
                     return;
                 }
-                ensureSessionWatcher(((View) target).getContext());
+                Context context = ((View) target).getContext();
+                ensureSessionWatcher(context);
+                reportStatus(context);
                 scheduleMount(target, 0);
             }
         });
-        hookAll(cls, "onResume", new XC_MethodHook() {
+        hooked += hookAll(cls, "onResume", new XC_MethodHook() {
             @Override
             protected void afterHookedMethod(MethodHookParam param) {
                 RearOverlayView overlay = OVERLAYS.get(param.thisObject);
@@ -100,7 +124,7 @@ public final class MamlRearHook {
                 }
             }
         });
-        hookAll(cls, "onPause", new XC_MethodHook() {
+        hooked += hookAll(cls, "onPause", new XC_MethodHook() {
             @Override
             protected void afterHookedMethod(MethodHookParam param) {
                 RearOverlayView overlay = OVERLAYS.get(param.thisObject);
@@ -109,7 +133,7 @@ public final class MamlRearHook {
                 }
             }
         });
-        hookAll(cls, "sendCommand", new XC_MethodHook() {
+        hooked += hookAll(cls, "sendCommand", new XC_MethodHook() {
             @Override
             protected void afterHookedMethod(MethodHookParam param) {
                 if (param.args == null || param.args.length == 0
@@ -119,12 +143,15 @@ public final class MamlRearHook {
                 onMamlCommand(param.thisObject, (String) param.args[0]);
             }
         });
-        hookAll(cls, "onDestroy", new XC_MethodHook() {
+        hooked += hookAll(cls, "onDestroy", new XC_MethodHook() {
             @Override
             protected void beforeHookedMethod(MethodHookParam param) {
                 removeOverlay(param.thisObject);
             }
         });
+        if (hooked > 0) {
+            mamlHooked = true;
+        }
     }
 
     /**
@@ -251,8 +278,10 @@ public final class MamlRearHook {
         if (knownAod != null && knownAod) {
             overlay.setInAod(true);
         }
+        overlayMounted = true;
         Log.i(TAG, "overlay mounted on display " + view.getDisplay().getDisplayId());
         applyActive(activePackage, activeController);
+        reportStatus(context);
         return true;
     }
 
@@ -270,7 +299,9 @@ public final class MamlRearHook {
             parent.removeView(overlay);
         }
         overlay.release();
+        overlayMounted = !OVERLAYS.isEmpty();
         Log.i(TAG, "overlay released");
+        reportStatus(overlay.getContext());
     }
 
     // ---------------------------------------------------------------- music element
@@ -289,10 +320,14 @@ public final class MamlRearHook {
                 }
             }
         };
-        hookAll(cls, "handleArtwork", suppress);
-        hookAll(cls, "handleLyric", suppress);
-        hookAll(cls, "handleProgress", suppress);
-        hookAll(cls, "startProgressUpdate", suppress);
+        int hooked = 0;
+        hooked += hookAll(cls, "handleArtwork", suppress);
+        hooked += hookAll(cls, "handleLyric", suppress);
+        hooked += hookAll(cls, "handleProgress", suppress);
+        hooked += hookAll(cls, "startProgressUpdate", suppress);
+        if (hooked > 0) {
+            mamlHooked = true;
+        }
     }
 
     private static boolean shouldSuppress() {
@@ -428,6 +463,39 @@ public final class MamlRearHook {
         }
     }
 
+    // ---------------------------------------------------------------- diagnostics
+
+    /** Reports the current hook state only when it changed, off the caller's thread. */
+    private static synchronized void reportStatus(Context context) {
+        if (context == null) {
+            return;
+        }
+        String lastError = WhitelistHook.getLastError();
+        String signature = hookLoaded + "|" + WhitelistHook.isWhitelistHooked() + "|"
+                + WhitelistHook.isMappingHooked() + "|" + WhitelistHook.getMappingClassName() + "|"
+                + mamlHooked + "|" + overlayMounted + "|" + lastError;
+        if (signature.equals(lastReportedSignature)) {
+            return;
+        }
+        lastReportedSignature = signature;
+        Context application = context.getApplicationContext();
+        final Context reportContext = application != null ? application : context;
+        HookStatus status = new HookStatus(hookLoaded, WhitelistHook.isWhitelistHooked(),
+                WhitelistHook.isMappingHooked(), WhitelistHook.getMappingClassName(),
+                mamlHooked, overlayMounted, lastError, 0L);
+        final Bundle extras = status.toBundle();
+        Thread reporter = new Thread(() -> {
+            try {
+                reportContext.getContentResolver().call(
+                        SettingsProvider.URI, SettingsProvider.METHOD_REPORT_STATUS, null, extras);
+            } catch (Throwable t) {
+                Log.w(TAG, "status report failed: " + t);
+            }
+        }, "CikoRearStatus");
+        reporter.setDaemon(true);
+        reporter.start();
+    }
+
     // ---------------------------------------------------------------- reflection
 
     private static Object findElement(Object root) {
@@ -470,7 +538,7 @@ public final class MamlRearHook {
         }
     }
 
-    private static void hookAll(Class<?> cls, String name, XC_MethodHook hook) {
+    private static int hookAll(Class<?> cls, String name, XC_MethodHook hook) {
         int hooked = 0;
         for (Method method : methodsOf(cls)) {
             if (!method.getName().equals(name)) {
@@ -488,6 +556,7 @@ public final class MamlRearHook {
         } else {
             Log.i(TAG, "hooked " + cls.getSimpleName() + "#" + name);
         }
+        return hooked;
     }
 
     private static List<Method> methodsOf(Class<?> cls) {

@@ -6,7 +6,7 @@ import android.database.ContentObserver;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Insets;
-import android.graphics.Rect;
+import android.graphics.drawable.Drawable;
 import android.media.MediaMetadata;
 import android.media.session.MediaController;
 import android.media.session.PlaybackState;
@@ -20,12 +20,12 @@ import android.util.Base64;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.util.LruCache;
-import android.util.TypedValue;
 import android.view.Display;
 import android.view.DisplayCutout;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.webkit.JavascriptInterface;
@@ -37,12 +37,12 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
-import android.widget.LinearLayout;
-import android.widget.TextView;
 
+import com.ck.cikorear.R;
 import com.ck.cikorear.bridge.LyricInfoParser;
 import com.ck.cikorear.config.RearSettings;
 import com.ck.cikorear.config.SettingsProvider;
+import com.ck.cikorear.ui.CornerTransportView;
 
 import org.json.JSONObject;
 
@@ -71,7 +71,10 @@ public final class RearOverlayView extends FrameLayout {
     /** Slower tick while the panel sits in system AOD: fewer WebView crossings, less power. */
     private static final long TICK_AOD_MS = 500L;
     private static final int FPS_AOD = 12;
-    private static final long DOUBLE_TAP_MS = 260L;
+    private static final long AUTO_HIDE_MS = 3500L;
+    /** While the skip buttons are expanded the whole cluster stays visible longer. */
+    private static final long AUTO_HIDE_EXPANDED_MS = 7000L;
+    private static final long CONTROLS_FADE_MS = 180L;
     /** Measured on Xiaomi 17 Pro Max: left camera cutout ≈ 296 / 976. */
     private static final float DEFAULT_SAFE_LEFT = 296f / 976f;
 
@@ -80,11 +83,30 @@ public final class RearOverlayView extends FrameLayout {
 
     private WebView webView;
     private final FoliaBridge bridge = new FoliaBridge();
-    private LinearLayout controlsBar;
-    private TextView playPauseButton;
+    private Context moduleContext;
+    private CornerTransportView cornerTransport;
+    private boolean controlsShown;
+    private boolean controlsRevealed;
 
     private RearSettings settings = RearSettings.defaults();
     private MediaController controller;
+    private MediaController callbackController;
+    private final MediaController.Callback controllerCallback = new MediaController.Callback() {
+        @Override
+        public void onPlaybackStateChanged(PlaybackState state) {
+            onMediaEvent();
+        }
+
+        @Override
+        public void onMetadataChanged(MediaMetadata metadata) {
+            onMediaEvent();
+        }
+
+        @Override
+        public void onSessionDestroyed() {
+            onMediaEvent();
+        }
+    };
     private String activePackage;
     private boolean active;
     /** Engine mounted the host page and is ready to accept frames (bridge {@code boot}). */
@@ -110,7 +132,13 @@ public final class RearOverlayView extends FrameLayout {
     private double lastPushedPosition;
     private long revision;
     private long clockRevision;
-    private long lastTapAt;
+    private boolean tapDownOutside;
+    private final int touchSlop;
+    private float downX;
+    private float downY;
+    private boolean touchActive;
+
+    private final Runnable hideControlsRunnable = this::hideAutoControls;
 
     private ContentObserver settingsObserver;
     private String apkPath;
@@ -121,8 +149,10 @@ public final class RearOverlayView extends FrameLayout {
         super(context);
         setTag(TAG);
         setBackgroundColor(Color.BLACK);
-        setClickable(true);
+        // Fully transparent to blank-area gestures; only the corner buttons consume touches.
+        setClickable(false);
         setVisibility(GONE);
+        touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
         buildControls(context);
         reloadSettings();
         createWebView(context);
@@ -140,19 +170,27 @@ public final class RearOverlayView extends FrameLayout {
         if (nextActive == active && !controllerChanged) {
             return;
         }
+        boolean wasActive = active;
         active = nextActive;
+        syncControllerCallback();
         setVisibility(active ? VISIBLE : GONE);
-        updateControlsVisibility();
         if (active) {
+            if (!wasActive) {
+                controlsRevealed = settings.showNativeControls && !effectiveAod();
+            }
+            updateControlsVisibility();
             clockRevision++;
             lastPushedSongId = "";
             settingsJson = "{}";
             if (screenOn) {
                 FoliaRender.power(webView, true);
+                startTicker();
             }
-            startTicker();
             pushFrame();
         } else {
+            cancelAutoHide();
+            controlsRevealed = false;
+            updateControlsVisibility();
             stopTicker();
             FoliaRender.power(webView, false);
         }
@@ -187,6 +225,7 @@ public final class RearOverlayView extends FrameLayout {
         if (!active) {
             return;
         }
+        controlsRevealed = !value && settings.showNativeControls && !effectiveAod();
         applyAodPresentation();
         if (screenOn) {
             restartTicker();
@@ -217,7 +256,15 @@ public final class RearOverlayView extends FrameLayout {
 
     public void release() {
         stopTicker();
+        active = false;
+        unregisterControllerCallback();
         unregisterSettingsObserver();
+        cancelAutoHide();
+        tapDownOutside = false;
+        touchActive = false;
+        if (cornerTransport != null) {
+            cornerTransport.collapseImmediate();
+        }
         synchronized (zipLock) {
             if (cachedApk != null) {
                 try {
@@ -239,12 +286,23 @@ public final class RearOverlayView extends FrameLayout {
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         registerSettingsObserver();
+        if (active) {
+            syncControllerCallback();
+            syncTicker(lastPlaying);
+        }
     }
 
     @Override
     protected void onDetachedFromWindow() {
         stopTicker();
+        unregisterControllerCallback();
         unregisterSettingsObserver();
+        cancelAutoHide();
+        tapDownOutside = false;
+        touchActive = false;
+        if (cornerTransport != null) {
+            cornerTransport.collapseImmediate();
+        }
         super.onDetachedFromWindow();
     }
 
@@ -277,17 +335,12 @@ public final class RearOverlayView extends FrameLayout {
             pushFrame();
         }
         FoliaRender.power(webView, on);
-        if (on) {
-            startTicker();
-        } else {
-            stopTicker();
-        }
+        syncTicker(lastPlaying);
     }
 
     @Override
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
-        layoutControls(w, h);
         if (w > 0 && h > 0 && (w != oldw || h != oldh)) {
             WebView view = webView;
             if (view != null) {
@@ -307,6 +360,7 @@ public final class RearOverlayView extends FrameLayout {
     // ---------------------------------------------------------------- settings
 
     private void reloadSettings() {
+        boolean wasAutoHide = settings.autoHideControls;
         try {
             Bundle bundle = getContext().getContentResolver()
                     .call(SettingsProvider.URI, SettingsProvider.METHOD_GET, null, null);
@@ -315,6 +369,10 @@ public final class RearOverlayView extends FrameLayout {
             Log.w(TAG, "settings unavailable, using defaults: " + t);
             settings = RearSettings.defaults();
         }
+        if (wasAutoHide != settings.autoHideControls) {
+            controlsRevealed = settings.showNativeControls && !effectiveAod();
+        }
+        // Invalidates buildSettingsJson() so tunings / reducedMotion apply on the next frame.
         settingsJson = "{}";
         trackKey = "";
         updateControlsVisibility();
@@ -354,103 +412,167 @@ public final class RearOverlayView extends FrameLayout {
         settingsObserver = null;
     }
 
-    private void cycleStyle() {
-        if (!settings.doubleTapSwitchStyle) {
+    // ---------------------------------------------------------------- media callback
+
+    private void syncControllerCallback() {
+        MediaController desired = active ? controller : null;
+        if (desired == callbackController) {
             return;
         }
-        try {
-            Bundle bundle = getContext().getContentResolver()
-                    .call(SettingsProvider.URI, SettingsProvider.METHOD_CYCLE_STYLE, null, null);
-            settings = RearSettings.fromBundle(bundle);
-        } catch (Throwable t) {
-            settings = settings.withStyle(settings.nextStyle());
+        unregisterControllerCallback();
+        callbackController = desired;
+        if (desired != null) {
+            try {
+                desired.registerCallback(controllerCallback);
+            } catch (Throwable t) {
+                Log.w(TAG, "register media callback failed: " + t);
+                callbackController = null;
+            }
         }
-        settingsJson = "{}";
-        trackKey = "";
-        pushFrame();
-        Log.i(TAG, "style -> " + settings.style);
+    }
+
+    private void unregisterControllerCallback() {
+        MediaController current = callbackController;
+        callbackController = null;
+        if (current != null) {
+            try {
+                current.unregisterCallback(controllerCallback);
+            } catch (Throwable ignored) {
+                // Session is already gone.
+            }
+        }
+    }
+
+    /** Media session events arrive on a binder thread; marshal to main for WebView + ticker. */
+    private void onMediaEvent() {
+        main.post(() -> {
+            if (active) {
+                pushFrame();
+            }
+        });
     }
 
     // ---------------------------------------------------------------- controls
 
     private void buildControls(Context context) {
-        controlsBar = new LinearLayout(context);
-        controlsBar.setOrientation(LinearLayout.HORIZONTAL);
-        controlsBar.setGravity(Gravity.CENTER);
-        controlsBar.setVisibility(GONE);
+        // All icons must come from this module's APK: the host's R.drawable table is unrelated.
+        Drawable previousIcon = moduleDrawable(R.drawable.ic_skip_previous);
+        Drawable playIcon = moduleDrawable(R.drawable.ic_play_arrow);
+        Drawable pauseIcon = moduleDrawable(R.drawable.ic_pause);
+        Drawable nextIcon = moduleDrawable(R.drawable.ic_skip_next);
 
-        controlsBar.addView(transportButton(context, "\u23EE", v -> transport("previous")));
-        playPauseButton = transportButton(context, "\u25B6", v -> transport("toggle"));
-        controlsBar.addView(playPauseButton);
-        controlsBar.addView(transportButton(context, "\u23ED", v -> transport("next")));
+        cornerTransport = new CornerTransportView(context, 48f, 24f, 40f, 20f,
+                playIcon, pauseIcon, previousIcon, nextIcon);
+        cornerTransport.setVisibility(GONE);
+        cornerTransport.setAlpha(0f);
+        LayoutParams params = new LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.END);
+        params.rightMargin = dp(18);
+        params.bottomMargin = dp(16);
+        cornerTransport.setLayoutParams(params);
+        cornerTransport.setListener(new CornerTransportView.Listener() {
+            @Override
+            public void onPlayToggle() {
+                transport("toggle");
+            }
 
-        LayoutParams params = new LayoutParams(0, dp(56));
-        params.gravity = Gravity.BOTTOM | Gravity.START;
-        addView(controlsBar, params);
+            @Override
+            public void onSkip(String action) {
+                transport(action);
+            }
+
+            @Override
+            public void onInteraction() {
+                resetAutoHide();
+            }
+        });
+        addView(cornerTransport);
     }
 
-    private TextView transportButton(Context context, String glyph, OnClickListener listener) {
-        TextView button = new TextView(context);
-        button.setText(glyph);
-        button.setTextColor(Color.WHITE);
-        button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f);
-        button.setGravity(Gravity.CENTER);
-        button.setAlpha(0.9f);
-        button.setOnClickListener(listener);
-        LinearLayout.LayoutParams params =
-                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
-        button.setLayoutParams(params);
-        return button;
-    }
-
-    private void layoutControls(int width, int height) {
-        if (controlsBar == null || width <= 0 || height <= 0) {
-            return;
-        }
-        // Keep the bar inside the right-hand safe area: the left edge of the display is taken by
-        // the dual front cameras, and "previous" used to sit underneath the cutout.
-        float safeLeft = safeLeftRatio();
-        LayoutParams params = (LayoutParams) controlsBar.getLayoutParams();
-        params.gravity = Gravity.BOTTOM | Gravity.START;
-        params.leftMargin = Math.round(width * (safeLeft + 0.03f));
-        params.width = Math.round(width * (1.0f - safeLeft - 0.06f));
-        params.height = dp(56);
-        params.bottomMargin = Math.round(height * 0.06f);
-        controlsBar.setLayoutParams(params);
-        pushControlsGeometry(width, height);
-    }
-
-    private void pushControlsGeometry(int width, int height) {
-        if (width <= 0 || height <= 0) {
-            return;
-        }
-        float barHeight = dp(56) / (float) height;
-        float bottom = 0.06f;
-        float safeLeft = safeLeftRatio();
-        float left = safeLeft + 0.03f;
-        float barWidth = 1.0f - safeLeft - 0.06f;
-        JSONObject geometry = new JSONObject();
-        try {
-            geometry.put("visible", controlsBar != null && controlsBar.getVisibility() == VISIBLE);
-            geometry.put("left", (double) left);
-            geometry.put("top", 1.0 - bottom - barHeight);
-            geometry.put("width", (double) barWidth);
-            geometry.put("height", barHeight);
-        } catch (Throwable ignored) {
-            return;
-        }
-        FoliaRender.controls(webView, geometry.toString());
+    /** Never let the engine paint its own control glass; the native UI owns all controls. */
+    private void suppressEngineControls() {
+        FoliaRender.controls(webView, "{\"visible\":false}");
     }
 
     private void updateControlsVisibility() {
-        boolean visible = active && settings.showNativeControls && !effectiveAod();
-        if (controlsBar != null) {
-            controlsBar.setVisibility(visible ? VISIBLE : GONE);
+        boolean allowed = active && settings.showNativeControls && !effectiveAod();
+        if (!allowed) {
+            cancelAutoHide();
+            controlsRevealed = false;
+            showControls(false, cornerTransport != null && cornerTransport.isExpanded());
+            return;
         }
+        if (settings.autoHideControls) {
+            if (controlsRevealed) {
+                showControls(true, false);
+                scheduleAutoHide();
+            } else {
+                showControls(false, false);
+            }
+        } else {
+            cancelAutoHide();
+            controlsRevealed = true;
+            showControls(true, false);
+        }
+    }
+
+    private void showControls(boolean visible, boolean animated) {
+        if (controlsShown != visible) {
+            Log.i(TAG, "controls visible=" + visible);
+        }
+        controlsShown = visible;
+        suppressEngineControls();
+        if (cornerTransport == null) {
+            return;
+        }
+        main.removeCallbacks(hideControlsRunnable);
+        cornerTransport.animate().cancel();
         if (visible) {
-            pushControlsGeometry(getWidth(), getHeight());
-        } else if (webView != null) {
-            FoliaRender.controls(webView, "{\"visible\":false}");
+            cornerTransport.setVisibility(VISIBLE);
+            if (animated) {
+                cornerTransport.animate().alpha(1f).setDuration(CONTROLS_FADE_MS).start();
+            } else {
+                cornerTransport.setAlpha(1f);
+            }
+        } else {
+            cornerTransport.setExpanded(false, animated);
+            if (animated) {
+                cornerTransport.animate().alpha(0f).setDuration(CONTROLS_FADE_MS)
+                        .withEndAction(() -> {
+                            if (!controlsShown) {
+                                cornerTransport.setVisibility(GONE);
+                            }
+                        }).start();
+            } else {
+                cornerTransport.setAlpha(0f);
+                cornerTransport.setVisibility(GONE);
+            }
+        }
+    }
+
+    private void scheduleAutoHide() {
+        main.removeCallbacks(hideControlsRunnable);
+        if (active && controlsRevealed && settings.showNativeControls
+                && settings.autoHideControls && !effectiveAod()) {
+            long delay = cornerTransport != null && cornerTransport.isExpanded()
+                    ? AUTO_HIDE_EXPANDED_MS : AUTO_HIDE_MS;
+            main.postDelayed(hideControlsRunnable, delay);
+        }
+    }
+
+    private void hideAutoControls() {
+        controlsRevealed = false;
+        showControls(false, true);
+    }
+
+    private void cancelAutoHide() {
+        main.removeCallbacks(hideControlsRunnable);
+    }
+
+    private void resetAutoHide() {
+        if (controlsRevealed && settings.autoHideControls) {
+            scheduleAutoHide();
         }
     }
 
@@ -494,38 +616,93 @@ public final class RearOverlayView extends FrameLayout {
 
     // ---------------------------------------------------------------- touch
 
+    /**
+     * Observes only short blank-area taps; never intercepts moves, never cancels children and never
+     * calls requestDisallowInterceptTouchEvent, so the back-screen's native double-tap and swipe
+     * gestures keep working untouched.
+     */
     @Override
     public boolean dispatchTouchEvent(MotionEvent event) {
-        if (event.getActionMasked() == MotionEvent.ACTION_UP && !insideControls(event)) {
-            handleTap();
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            downX = event.getX();
+            downY = event.getY();
+            touchActive = true;
+            tapDownOutside = !insideTransport(event);
+        } else if (action == MotionEvent.ACTION_MOVE && touchActive && tapDownOutside) {
+            if (Math.abs(event.getX() - downX) > touchSlop
+                    || Math.abs(event.getY() - downY) > touchSlop) {
+                tapDownOutside = false;
+            }
+        } else if (action == MotionEvent.ACTION_UP) {
+            boolean tap = touchActive && tapDownOutside && !insideTransport(event);
+            touchActive = false;
+            tapDownOutside = false;
+            boolean handled = super.dispatchTouchEvent(event);
+            if (tap) {
+                handleBlankTap();
+            }
+            return handled;
+        } else if (action == MotionEvent.ACTION_CANCEL) {
+            touchActive = false;
+            tapDownOutside = false;
         }
         return super.dispatchTouchEvent(event);
     }
 
-    private boolean insideControls(MotionEvent event) {
-        if (controlsBar == null || controlsBar.getVisibility() != VISIBLE) {
-            return false;
-        }
-        Rect rect = new Rect();
-        controlsBar.getHitRect(rect);
-        return rect.contains((int) event.getX(), (int) event.getY());
+    /**
+     * Consumes blank-area DOWN only when a short tap can change the controls' state. The default
+     * always-on button needs no blank-tap handling, so the whole blank area stays zero-intervention
+     * for the back-screen's native gestures.
+     */
+    private boolean needsBlankTap() {
+        CornerTransportView view = cornerTransport;
+        return (view != null && view.isExpanded())
+                || (active && settings.showNativeControls && !effectiveAod()
+                && settings.autoHideControls);
     }
 
-    private void handleTap() {
-        long now = SystemClock.uptimeMillis();
-        if (now - lastTapAt <= DOUBLE_TAP_MS) {
-            lastTapAt = 0;
-            cycleStyle();
+    @Override
+    public boolean onTouchEvent(MotionEvent event) {
+        return needsBlankTap();
+    }
+
+    private boolean insideTransport(MotionEvent event) {
+        CornerTransportView view = cornerTransport;
+        if (view == null || view.getVisibility() != VISIBLE || view.getAlpha() < 0.5f) {
+            return false;
+        }
+        return view.hitTest(event.getX() - view.getLeft(), event.getY() - view.getTop());
+    }
+
+    private void handleBlankTap() {
+        CornerTransportView view = cornerTransport;
+        if (view != null && view.isExpanded()) {
+            view.setExpanded(false, true);
+            return;
+        }
+        if (!active || !settings.showNativeControls || effectiveAod()
+                || !settings.autoHideControls) {
+            return;
+        }
+        // No delay: the native double-tap-to-sleep belongs to the system, so a single tap reacts
+        // immediately without waiting out a double-tap window.
+        controlsRevealed = !controlsRevealed;
+        if (controlsRevealed) {
+            showControls(true, true);
+            scheduleAutoHide();
         } else {
-            lastTapAt = now;
+            showControls(false, true);
         }
     }
 
     // ---------------------------------------------------------------- web view
 
     private void createWebView(Context context) {
-        WebView view = new WebView(context);
+        WebView view = new PassThroughWebView(context);
         view.setBackgroundColor(Color.TRANSPARENT);
+        view.setClickable(false);
+        view.setFocusable(false);
         view.setAlpha(0f);
         view.setVerticalScrollBarEnabled(false);
         view.setHorizontalScrollBarEnabled(false);
@@ -572,6 +749,18 @@ public final class RearOverlayView extends FrameLayout {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
         addView(view, 0, params);
         view.loadUrl(START_URL);
+    }
+
+    /** Blank-area pointer stream flows to the system's back-screen gesture recogniser. */
+    private static final class PassThroughWebView extends WebView {
+        PassThroughWebView(Context context) {
+            super(context);
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent event) {
+            return false;
+        }
     }
 
     private final class EngineClient extends WebViewClient {
@@ -642,14 +831,49 @@ public final class RearOverlayView extends FrameLayout {
             return zip;
         }
         if (apkPath == null) {
-            Context module = getContext().createPackageContext(
-                    MODULE_PKG, Context.CONTEXT_IGNORE_SECURITY);
+            Context module = moduleContext();
+            if (module == null) {
+                return null;
+            }
             ApplicationInfo info = module.getApplicationInfo();
             apkPath = info.sourceDir;
         }
         zip = new ZipFile(apkPath);
         cachedApk = zip;
         return zip;
+    }
+
+    private Context resolveModuleContext(Context context) {
+        try {
+            return context.createPackageContext(MODULE_PKG, Context.CONTEXT_IGNORE_SECURITY);
+        } catch (Throwable t) {
+            Log.w(TAG, "module context unavailable: " + t);
+            return null;
+        }
+    }
+
+    private Context moduleContext() {
+        if (moduleContext == null) {
+            moduleContext = resolveModuleContext(getContext());
+        }
+        return moduleContext;
+    }
+
+    /**
+     * The overlay runs in the host process ({@code com.xiaomi.subscreencenter}), whose R.drawable
+     * IDs are unrelated to this module's. Icons must always be inflated from the module Context.
+     */
+    private Drawable moduleDrawable(int resId) {
+        Context module = moduleContext();
+        if (module == null) {
+            return null;
+        }
+        try {
+            return module.getDrawable(resId);
+        } catch (Throwable t) {
+            Log.w(TAG, "module drawable unavailable: " + resId + " " + t);
+            return null;
+        }
     }
 
     private static byte[] readAll(InputStream in) throws Exception {
@@ -731,6 +955,14 @@ public final class RearOverlayView extends FrameLayout {
         return effectiveAod() ? TICK_AOD_MS : TICK_MS;
     }
 
+    private void syncTicker(boolean playing) {
+        if (active && screenOn && playing) {
+            startTicker();
+        } else {
+            stopTicker();
+        }
+    }
+
     private final Runnable tick = new Runnable() {
         @Override
         public void run() {
@@ -738,7 +970,10 @@ public final class RearOverlayView extends FrameLayout {
                 return;
             }
             pushFrame();
-            main.postDelayed(this, tickDelay());
+            // pushFrame() may have stopped the ticker on a paused frame.
+            if (ticking) {
+                main.postDelayed(this, tickDelay());
+            }
         }
     };
 
@@ -746,15 +981,16 @@ public final class RearOverlayView extends FrameLayout {
         WebView view = webView;
         MediaController current = controller;
         if (!active || view == null || !engineBooted || current == null) {
+            stopTicker();
             return;
         }
+        boolean playing = false;
         try {
             long now = System.currentTimeMillis();
             PlaybackState state = current.getPlaybackState();
             MediaMetadata metadata = current.getMetadata();
 
             double position = 0;
-            boolean playing = false;
             float speed = 1f;
             if (state != null) {
                 position = state.getPosition() / 1000.0;
@@ -835,11 +1071,19 @@ public final class RearOverlayView extends FrameLayout {
                         + " style=" + settings.style + " playing=" + playing);
             }
 
-            if (playPauseButton != null) {
-                playPauseButton.setText(playing ? "\u23F8" : "\u25B6");
+            if (cornerTransport != null) {
+                cornerTransport.setPlaying(playing);
+                long duration = metadata == null
+                        ? 0 : metadata.getLong(MediaMetadata.METADATA_KEY_DURATION);
+                cornerTransport.setProgress(duration > 0
+                        ? (float) (Math.min(position, duration) / duration) : -1f);
             }
         } catch (Throwable t) {
             Log.w(TAG, "frame push failed: " + t);
+        } finally {
+            // Paused frames stop the ticker after the last WebView push, so idle playback never
+            // crosses into the engine every 100 ms; the MediaController.Callback restarts it.
+            syncTicker(playing);
         }
     }
 
@@ -853,7 +1097,10 @@ public final class RearOverlayView extends FrameLayout {
             json.put("aod", aod);
             json.put("offsetMs", settings.offsetMs);
             json.put("textScale", (double) settings.textScale);
-            json.put("nativeControls", settings.showNativeControls && !aod);
+            json.put("reducedMotion", settings.reducedMotion);
+            // The engine's own three-button bar is never allowed; the native UI owns controls.
+            json.put("nativeControls", true);
+            json.put("tunings", settings.tuningsObject());
             json.put("readingBox", readingBox());
         } catch (Throwable ignored) {
             // Primitive values only.
@@ -1016,7 +1263,7 @@ public final class RearOverlayView extends FrameLayout {
                 // The engine only reports ready() after the first accept(), so the first frame has
                 // to be pushed from here or boot/ready never resolves and the WebView stays black.
                 FoliaRender.power(view, screenOn);
-                pushControlsGeometry(getWidth(), getHeight());
+                suppressEngineControls();
                 pushFrame();
             });
         }
@@ -1031,6 +1278,7 @@ public final class RearOverlayView extends FrameLayout {
                     view.setBackgroundColor(Color.BLACK);
                     view.animate().alpha(1f).setDuration(200).start();
                 }
+                suppressEngineControls();
                 pushFrame();
             });
         }

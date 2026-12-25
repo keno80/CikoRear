@@ -34,5 +34,6 @@ public class CikoRearHookEntry implements IXposedHookLoadPackage {
         } catch (Throwable t) {
             Log.w(TAG, "rear overlay hook failed: " + t);
         }
+        MamlRearHook.markHookLoaded();
     }
 }

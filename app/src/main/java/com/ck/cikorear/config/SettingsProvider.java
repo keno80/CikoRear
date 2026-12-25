@@ -9,8 +9,9 @@ import android.util.Log;
 
 /**
  * Cross-process settings bridge for {@code com.xiaomi.subscreencenter}. The overlay process cannot
- * read this module's private files, so it asks the provider instead; every mutation notifies
- * {@link #URI} so the overlay reloads without a restart.
+ * read this module's private files, so it asks the provider instead; every settings mutation
+ * notifies {@link #URI} so the overlay reloads without a restart. Hook status reports use the
+ * separate {@link #STATUS_URI} so they never trigger a redundant settings reload.
  */
 public final class SettingsProvider extends ContentProvider {
 
@@ -18,9 +19,12 @@ public final class SettingsProvider extends ContentProvider {
 
     public static final String AUTHORITY = "com.ck.cikorear.settings";
     public static final Uri URI = Uri.parse("content://" + AUTHORITY + "/settings");
+    public static final Uri STATUS_URI = Uri.parse("content://" + AUTHORITY + "/status");
 
     public static final String METHOD_GET = "get";
     public static final String METHOD_CYCLE_STYLE = "cycleStyle";
+    public static final String METHOD_REPORT_STATUS = "reportStatus";
+    public static final String METHOD_GET_STATUS = "getStatus";
 
     @Override
     public boolean onCreate() {
@@ -29,6 +33,15 @@ public final class SettingsProvider extends ContentProvider {
 
     @Override
     public Bundle call(String method, String arg, Bundle extras) {
+        if (METHOD_GET_STATUS.equals(method)) {
+            return SettingsStore.loadStatus(getContext()).toBundle();
+        }
+        if (METHOD_REPORT_STATUS.equals(method)) {
+            HookStatus status = SettingsStore.loadStatus(getContext()).merge(extras);
+            SettingsStore.saveStatus(getContext(), status);
+            notifyStatusChanged();
+            return status.toBundle();
+        }
         RearSettings settings = SettingsStore.load(getContext());
         if (METHOD_CYCLE_STYLE.equals(method)) {
             settings = settings.withStyle(settings.nextStyle());
@@ -42,6 +55,12 @@ public final class SettingsProvider extends ContentProvider {
     public void notifySettingsChanged() {
         if (getContext() != null) {
             getContext().getContentResolver().notifyChange(URI, null);
+        }
+    }
+
+    public void notifyStatusChanged() {
+        if (getContext() != null) {
+            getContext().getContentResolver().notifyChange(STATUS_URI, null);
         }
     }
 

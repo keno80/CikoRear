@@ -10,16 +10,17 @@ import android.graphics.Paint;
 import android.graphics.RadialGradient;
 import android.graphics.Shader;
 import android.graphics.SweepGradient;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Base64;
 import android.util.Log;
-import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
 import android.webkit.JavascriptInterface;
@@ -31,9 +32,11 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import com.ck.cikorear.R;
 import com.ck.cikorear.bridge.LyricInfoParser;
 import com.ck.cikorear.config.RearSettings;
 import com.ck.cikorear.overlay.FoliaRender;
@@ -66,6 +69,10 @@ public final class RearPreviewView extends FrameLayout {
     private static final float SAFE_LEFT = 296f / PANEL_WIDTH;
 
     private static final long TICK_MS = 100L;
+    private static final int FPS_AOD = 12;
+    private static final long AUTO_HIDE_MS = 3500L;
+    private static final long AUTO_HIDE_EXPANDED_MS = 7000L;
+    private static final long CONTROLS_FADE_MS = 180L;
     private static final double DEMO_LOOP_SECONDS = 16.0;
     private static final double[] DEMO_LINE_STARTS = {0.0, 4.0, 8.0, 12.0};
 
@@ -78,8 +85,10 @@ public final class RearPreviewView extends FrameLayout {
 
     private WebView webView;
     private CameraLayer cameraLayer;
-    private LinearLayout controlsBar;
-    private TextView playPauseButton;
+    private CornerTransportView cornerTransport;
+    private LinearLayout aodToggle;
+    private TextView aodLabel;
+    private ImageView aodIcon;
     private final FoliaBridge bridge = new FoliaBridge();
 
     private RearSettings settings = RearSettings.defaults();
@@ -87,6 +96,14 @@ public final class RearPreviewView extends FrameLayout {
     private boolean resumed = true;
     private boolean ticking;
     private boolean playing = true;
+    /** Preview-only AOD switch; never changes the persisted {@link RearSettings}. */
+    private boolean previewAod;
+    private boolean controlsRevealed;
+    private boolean tapDownOutside;
+    private final int touchSlop;
+    private float downX;
+    private float downY;
+    private boolean touchActive;
 
     private double position = 0.4;
     private long revision;
@@ -98,8 +115,12 @@ public final class RearPreviewView extends FrameLayout {
     private String coverUrl;
     private int radiusPx;
 
+    private final Runnable hideControlsRunnable = this::hideAutoControls;
+
     public RearPreviewView(Context context) {
         super(context);
+        touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
+        setClickable(true);
         radiusPx = dp(24);
         setBackground(hardwareBackground(context));
         setClipToOutline(true);
@@ -126,12 +147,18 @@ public final class RearPreviewView extends FrameLayout {
             return;
         }
         boolean translationChanged = next.showTranslation != settings.showTranslation;
+        boolean autoHideChanged = next.autoHideControls != settings.autoHideControls;
+        boolean controlsChanged = next.showNativeControls != settings.showNativeControls;
         settings = next;
         if (translationChanged) {
             trackKey = "";
         }
+        if (autoHideChanged || controlsChanged) {
+            controlsRevealed = next.showNativeControls && !previewAod;
+        }
         settingsJson = "{}";
         updateControlsVisibility();
+        updateAodToggle();
         if (cameraLayer != null) {
             cameraLayer.invalidate();
         }
@@ -153,6 +180,10 @@ public final class RearPreviewView extends FrameLayout {
 
     public void release() {
         stopTicker();
+        cancelAutoHide();
+        if (cornerTransport != null) {
+            cornerTransport.collapseImmediate();
+        }
         if (webView != null) {
             removeView(webView);
             webView.destroy();
@@ -180,7 +211,6 @@ public final class RearPreviewView extends FrameLayout {
     @Override
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
-        layoutControls(w, h);
         if (w > 0 && h > 0 && (w != oldw || h != oldh)) {
             evaluateJavascript("window.FoliaViewport&&window.FoliaViewport.resize(" + w + "," + h + ")");
             // Force buildSettingsJson() to run again so the engine re-reads the cutout box.
@@ -200,78 +230,244 @@ public final class RearPreviewView extends FrameLayout {
     // ---------------------------------------------------------------- native controls
 
     private void buildControls(Context context) {
-        controlsBar = new LinearLayout(context);
-        controlsBar.setOrientation(LinearLayout.HORIZONTAL);
-        controlsBar.setGravity(Gravity.CENTER);
-        controlsBar.setVisibility(GONE);
+        Drawable playIcon = context.getDrawable(R.drawable.ic_play_arrow);
+        Drawable pauseIcon = context.getDrawable(R.drawable.ic_pause);
+        Drawable previousIcon = context.getDrawable(R.drawable.ic_skip_previous);
+        Drawable nextIcon = context.getDrawable(R.drawable.ic_skip_next);
 
-        controlsBar.addView(transportButton(context, "\u23EE", v -> transport("previous")));
-        playPauseButton = transportButton(context, "\u25B6", v -> transport("toggle"));
-        controlsBar.addView(playPauseButton);
-        controlsBar.addView(transportButton(context, "\u23ED", v -> transport("next")));
+        cornerTransport = new CornerTransportView(context, 40f, 20f, 34f, 17f,
+                playIcon, pauseIcon, previousIcon, nextIcon);
+        cornerTransport.setVisibility(GONE);
+        cornerTransport.setAlpha(0f);
+        LayoutParams fabParams = new LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.END);
+        fabParams.rightMargin = dp(14);
+        fabParams.bottomMargin = dp(12);
+        cornerTransport.setLayoutParams(fabParams);
+        cornerTransport.setListener(new CornerTransportView.Listener() {
+            @Override
+            public void onPlayToggle() {
+                transport("toggle");
+            }
 
-        LayoutParams params = new LayoutParams(0, dp(44));
-        params.gravity = Gravity.BOTTOM | Gravity.START;
-        addView(controlsBar, params);
+            @Override
+            public void onSkip(String action) {
+                transport(action);
+            }
+
+            @Override
+            public void onInteraction() {
+                resetAutoHide();
+            }
+        });
+        addView(cornerTransport);
+
+        aodToggle = new LinearLayout(context);
+        aodToggle.setOrientation(LinearLayout.HORIZONTAL);
+        aodToggle.setGravity(Gravity.CENTER_VERTICAL);
+        aodToggle.setPadding(dp(11), dp(6), dp(11), dp(6));
+        aodToggle.setClickable(true);
+        aodIcon = Ui.icon(context, R.drawable.ic_aod, Color.WHITE, 14f);
+        aodToggle.addView(aodIcon);
+        aodLabel = Ui.text(context, "亮屏预览", 11f, Color.WHITE, Ui.semibold());
+        aodLabel.setPadding(dp(6), 0, 0, 0);
+        aodToggle.addView(aodLabel);
+        updateAodToggle();
+
+        LayoutParams toggleParams = new LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.END);
+        toggleParams.topMargin = dp(12);
+        toggleParams.rightMargin = dp(12);
+        aodToggle.setLayoutParams(toggleParams);
+        aodToggle.setOnClickListener(v -> togglePreviewAod());
+        addView(aodToggle);
     }
 
-    private TextView transportButton(Context context, String glyph, OnClickListener listener) {
-        TextView button = new TextView(context);
-        button.setText(glyph);
-        button.setTextColor(Color.WHITE);
-        button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f);
-        button.setGravity(Gravity.CENTER);
-        button.setAlpha(0.9f);
-        button.setOnClickListener(listener);
-        button.setLayoutParams(new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
-        return button;
-    }
-
-    private void layoutControls(int width, int height) {
-        if (controlsBar == null || width <= 0 || height <= 0) {
-            return;
-        }
-        LayoutParams params = (LayoutParams) controlsBar.getLayoutParams();
-        params.gravity = Gravity.BOTTOM | Gravity.START;
-        params.leftMargin = Math.round(width * (SAFE_LEFT + 0.03f));
-        params.width = Math.round(width * (1.0f - SAFE_LEFT - 0.06f));
-        params.height = dp(44);
-        params.bottomMargin = Math.round(height * 0.06f);
-        controlsBar.setLayoutParams(params);
-        pushControlsGeometry(width, height);
-    }
-
-    private void pushControlsGeometry(int width, int height) {
-        if (width <= 0 || height <= 0 || webView == null) {
-            return;
-        }
-        float barHeight = dp(44) / (float) height;
-        float bottom = 0.06f;
-        float left = SAFE_LEFT + 0.03f;
-        float barWidth = 1.0f - SAFE_LEFT - 0.06f;
-        JSONObject geometry = new JSONObject();
-        try {
-            geometry.put("visible", controlsBar != null && controlsBar.getVisibility() == VISIBLE);
-            geometry.put("left", (double) left);
-            geometry.put("top", 1.0 - bottom - barHeight);
-            geometry.put("width", (double) barWidth);
-            geometry.put("height", barHeight);
-        } catch (Throwable ignored) {
-            return;
-        }
-        FoliaRender.controls(webView, geometry.toString());
+    /** Never let the engine paint its own control glass; the native UI owns all controls. */
+    private void suppressEngineControls() {
+        FoliaRender.controls(webView, "{\"visible\":false}");
     }
 
     private void updateControlsVisibility() {
-        boolean visible = settings.showNativeControls;
-        if (controlsBar != null) {
-            controlsBar.setVisibility(visible ? VISIBLE : GONE);
+        boolean allowed = settings.showNativeControls && !previewAod;
+        if (!allowed) {
+            cancelAutoHide();
+            controlsRevealed = false;
+            showControls(false, cornerTransport != null && cornerTransport.isExpanded());
+            return;
         }
-        if (visible) {
-            layoutControls(getWidth(), getHeight());
+        if (settings.autoHideControls) {
+            if (controlsRevealed) {
+                showControls(true, false);
+                scheduleAutoHide();
+            } else {
+                showControls(false, false);
+            }
         } else {
-            FoliaRender.controls(webView, "{\"visible\":false}");
+            cancelAutoHide();
+            controlsRevealed = true;
+            showControls(true, false);
+        }
+    }
+
+    private void showControls(boolean visible, boolean animated) {
+        main.removeCallbacks(hideControlsRunnable);
+        suppressEngineControls();
+        if (cornerTransport == null) {
+            return;
+        }
+        cornerTransport.animate().cancel();
+        if (visible) {
+            cornerTransport.setVisibility(VISIBLE);
+            if (animated) {
+                cornerTransport.animate().alpha(1f).setDuration(CONTROLS_FADE_MS).start();
+            } else {
+                cornerTransport.setAlpha(1f);
+            }
+        } else {
+            cornerTransport.setExpanded(false, animated);
+            if (animated) {
+                cornerTransport.animate().alpha(0f).setDuration(CONTROLS_FADE_MS)
+                        .withEndAction(() -> {
+                            if (cornerTransport.getAlpha() < 0.01f) {
+                                cornerTransport.setVisibility(GONE);
+                            }
+                        }).start();
+            } else {
+                cornerTransport.setAlpha(0f);
+                cornerTransport.setVisibility(GONE);
+            }
+        }
+    }
+
+    private void scheduleAutoHide() {
+        main.removeCallbacks(hideControlsRunnable);
+        if (controlsRevealed && settings.showNativeControls
+                && settings.autoHideControls && !previewAod) {
+            long delay = cornerTransport != null && cornerTransport.isExpanded()
+                    ? AUTO_HIDE_EXPANDED_MS : AUTO_HIDE_MS;
+            main.postDelayed(hideControlsRunnable, delay);
+        }
+    }
+
+    private void hideAutoControls() {
+        controlsRevealed = false;
+        showControls(false, true);
+    }
+
+    private void cancelAutoHide() {
+        main.removeCallbacks(hideControlsRunnable);
+    }
+
+    private void resetAutoHide() {
+        if (controlsRevealed && settings.autoHideControls) {
+            scheduleAutoHide();
+        }
+    }
+
+    private void togglePreviewAod() {
+        previewAod = !previewAod;
+        if (!previewAod) {
+            controlsRevealed = settings.showNativeControls;
+        }
+        settingsJson = "{}";
+        updateAodToggle();
+        updateControlsVisibility();
+        pushFrame();
+    }
+
+    private void updateAodToggle() {
+        if (aodToggle == null) {
+            return;
+        }
+        aodLabel.setText(previewAod ? "AOD 预览" : "亮屏预览");
+        GradientDrawable pill = Ui.pill(getContext(),
+                previewAod ? 0xCC1B4D42 : 0x9911161C, 16f);
+        pill.setStroke(Math.max(1, dp(1)), 0x44FFFFFF);
+        aodToggle.setBackground(pill);
+        aodIcon.setImageTintList(android.content.res.ColorStateList.valueOf(
+                previewAod ? 0xFFCCF2E6 : 0xFFE8EEF2));
+    }
+
+    // ---------------------------------------------------------------- touch
+
+    /** Mirrors the live overlay: only short blank-area taps are observed, no swipe interception. */
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent event) {
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            downX = event.getX();
+            downY = event.getY();
+            touchActive = true;
+            tapDownOutside = !insideTransport(event) && !insideAodToggle(event);
+        } else if (action == MotionEvent.ACTION_MOVE && touchActive && tapDownOutside) {
+            if (Math.abs(event.getX() - downX) > touchSlop
+                    || Math.abs(event.getY() - downY) > touchSlop) {
+                tapDownOutside = false;
+            }
+        } else if (action == MotionEvent.ACTION_UP) {
+            boolean tap = touchActive && tapDownOutside
+                    && !insideTransport(event) && !insideAodToggle(event);
+            touchActive = false;
+            tapDownOutside = false;
+            boolean handled = super.dispatchTouchEvent(event);
+            if (tap) {
+                handleBlankTap();
+            }
+            return handled;
+        } else if (action == MotionEvent.ACTION_CANCEL) {
+            touchActive = false;
+            tapDownOutside = false;
+        }
+        return super.dispatchTouchEvent(event);
+    }
+
+    /** Mirrors the live overlay's blank-tap consumption so auto-hide controls can be summoned. */
+    private boolean needsBlankTap() {
+        CornerTransportView view = cornerTransport;
+        return (view != null && view.isExpanded())
+                || (settings.showNativeControls && !previewAod && settings.autoHideControls);
+    }
+
+    @Override
+    public boolean onTouchEvent(MotionEvent event) {
+        return needsBlankTap() || super.onTouchEvent(event);
+    }
+
+    private boolean insideTransport(MotionEvent event) {
+        CornerTransportView view = cornerTransport;
+        if (view == null || view.getVisibility() != VISIBLE || view.getAlpha() < 0.5f) {
+            return false;
+        }
+        return view.hitTest(event.getX() - view.getLeft(), event.getY() - view.getTop());
+    }
+
+    private boolean insideAodToggle(MotionEvent event) {
+        return aodToggle != null && hitRectContains(aodToggle, event);
+    }
+
+    private boolean hitRectContains(View view, MotionEvent event) {
+        android.graphics.Rect rect = new android.graphics.Rect();
+        view.getHitRect(rect);
+        return rect.contains((int) event.getX(), (int) event.getY());
+    }
+
+    private void handleBlankTap() {
+        if (cornerTransport != null && cornerTransport.isExpanded()) {
+            cornerTransport.setExpanded(false, true);
+            return;
+        }
+        if (!settings.autoHideControls || !settings.showNativeControls || previewAod) {
+            return;
+        }
+        controlsRevealed = !controlsRevealed;
+        if (controlsRevealed) {
+            showControls(true, true);
+            scheduleAutoHide();
+        } else {
+            showControls(false, true);
         }
     }
 
@@ -604,8 +800,9 @@ public final class RearPreviewView extends FrameLayout {
                     + ",\"settings\":" + settingsJson
                     + "}";
             FoliaRender.accept(view, payload);
-            if (playPauseButton != null) {
-                playPauseButton.setText(playing ? "\u23F8" : "\u25B6");
+            if (cornerTransport != null) {
+                cornerTransport.setPlaying(playing);
+                cornerTransport.setProgress((float) (position / DEMO_LOOP_SECONDS));
             }
         } catch (Throwable t) {
             Log.w(TAG, "frame push failed: " + t);
@@ -614,14 +811,18 @@ public final class RearPreviewView extends FrameLayout {
 
     private JSONObject buildSettingsJson() {
         JSONObject json = new JSONObject();
+        boolean aod = previewAod;
         try {
             json.put("style", settings.style);
             json.put("background", settings.background);
-            json.put("fps", settings.fps);
-            json.put("aod", false);
+            json.put("fps", aod ? FPS_AOD : settings.fps);
+            json.put("aod", aod);
             json.put("offsetMs", settings.offsetMs);
             json.put("textScale", (double) settings.textScale);
-            json.put("nativeControls", settings.showNativeControls);
+            json.put("reducedMotion", settings.reducedMotion);
+            // The engine's own three-button bar is never allowed; the native UI owns controls.
+            json.put("nativeControls", true);
+            json.put("tunings", settings.tuningsObject());
             json.put("readingBox", readingBox());
         } catch (Throwable ignored) {
             // Primitive values only.
@@ -758,7 +959,8 @@ public final class RearPreviewView extends FrameLayout {
                     return;
                 }
                 FoliaRender.power(view, resumed);
-                FoliaRender.controls(view, "{\"visible\":false}");
+                suppressEngineControls();
+                controlsRevealed = settings.showNativeControls && !previewAod;
                 updateControlsVisibility();
                 pushFrame();
             });
@@ -773,6 +975,7 @@ public final class RearPreviewView extends FrameLayout {
                     view.setBackgroundColor(Color.BLACK);
                     view.animate().alpha(1f).setDuration(220).start();
                 }
+                suppressEngineControls();
                 pushFrame();
             });
         }
@@ -794,7 +997,7 @@ public final class RearPreviewView extends FrameLayout {
 
         @JavascriptInterface
         public String parameters() {
-            return "{}";
+            return settings.tuningsObject().toString();
         }
     }
 }

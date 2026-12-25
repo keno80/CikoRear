@@ -2,6 +2,7 @@ package com.ck.cikorear;
 
 import android.app.Activity;
 import android.app.Dialog;
+import android.database.ContentObserver;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.drawable.ClipDrawable;
@@ -9,6 +10,8 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.LayerDrawable;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -21,6 +24,7 @@ import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
 
+import com.ck.cikorear.config.HookStatus;
 import com.ck.cikorear.config.RearSettings;
 import com.ck.cikorear.config.SettingsProvider;
 import com.ck.cikorear.config.SettingsStore;
@@ -28,6 +32,8 @@ import com.ck.cikorear.ui.Md3Switch;
 import com.ck.cikorear.ui.OptionSheet;
 import com.ck.cikorear.ui.Palette;
 import com.ck.cikorear.ui.RearPreviewView;
+import com.ck.cikorear.ui.StatusSheet;
+import com.ck.cikorear.ui.StyleTuningSheet;
 import com.ck.cikorear.ui.Ui;
 
 import java.util.ArrayList;
@@ -46,28 +52,34 @@ public class MainActivity extends Activity {
     private RearSettings settings = RearSettings.defaults();
     private Palette colors;
     private boolean binding = true;
+    private HookStatus hookStatus = HookStatus.empty();
 
-    private TextView styleValue;
-    private TextView backgroundValue;
-    private TextView fpsValue;
+    private TextView statusPill;
+    private PickerRow styleRow;
+    private PickerRow tuningRow;
+    private PickerRow backgroundRow;
+    private PickerRow fpsRow;
     private TextView scaleValue;
     private TextView offsetValue;
     private SeekBar scaleBar;
     private SeekBar offsetBar;
 
     private Md3Switch translationSwitch;
-    private Md3Switch doubleTapSwitch;
+    private Md3Switch reducedMotionSwitch;
     private Md3Switch aodSwitch;
     private Md3Switch controlsSwitch;
+    private Md3Switch autoHideSwitch;
     /** Always-on rear-screen preview running the real Folia engine with a looping demo track. */
     private RearPreviewView previewView;
     /** Live option sheet, dismissed in {@link #onDestroy()} so a rotation cannot leak its window. */
     private Dialog sheet;
+    private ContentObserver statusObserver;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         settings = SettingsStore.load(this);
+        hookStatus = SettingsStore.loadStatus(this);
         colors = Palette.of(this);
         // The DecorView only exists after setContentView(), and Window.getInsetsController()
         // dereferences it, so edge-to-edge must be applied afterwards.
@@ -76,6 +88,7 @@ public class MainActivity extends Activity {
         binding = false;
         syncControls();
         refreshPreview();
+        registerStatusObserver();
     }
 
     @Override
@@ -85,7 +98,9 @@ public class MainActivity extends Activity {
             return;
         }
         settings = SettingsStore.load(this);
+        hookStatus = SettingsStore.loadStatus(this);
         syncControls();
+        syncStatusPill();
         refreshPreview();
         if (previewView != null) {
             previewView.onResume();
@@ -102,14 +117,55 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        if (sheet != null) {
-            sheet.dismiss();
-            sheet = null;
-        }
+        unregisterStatusObserver();
+        dismissSheet();
         if (previewView != null) {
             previewView.release();
         }
         super.onDestroy();
+    }
+
+    private void registerStatusObserver() {
+        if (statusObserver != null) {
+            return;
+        }
+        statusObserver = new ContentObserver(new Handler(Looper.getMainLooper())) {
+            @Override
+            public void onChange(boolean selfChange) {
+                hookStatus = SettingsStore.loadStatus(MainActivity.this);
+                syncStatusPill();
+            }
+        };
+        try {
+            getContentResolver().registerContentObserver(
+                    SettingsProvider.STATUS_URI, false, statusObserver);
+        } catch (Throwable ignored) {
+            // Provider may be unavailable during early boot.
+        }
+    }
+
+    private void unregisterStatusObserver() {
+        if (statusObserver == null) {
+            return;
+        }
+        try {
+            getContentResolver().unregisterContentObserver(statusObserver);
+        } catch (Throwable ignored) {
+            // Process teardown already dropped it.
+        }
+        statusObserver = null;
+    }
+
+    private void syncStatusPill() {
+        if (statusPill == null) {
+            return;
+        }
+        String label = StatusSheet.statusPillText(hookStatus);
+        int[] pillColors = StatusSheet.statusPillColors(colors, hookStatus);
+        statusPill.setText(label);
+        statusPill.setTextColor(pillColors[1]);
+        statusPill.setBackground(Ui.pill(this, pillColors[0], 18f));
+        statusPill.setContentDescription("激活状态：" + label + "，点击查看详情");
     }
 
     /** Transparent bars with icon brightness following the active palette. */
@@ -193,11 +249,13 @@ public class MainActivity extends Activity {
 
         sectionTitle(column, "播放外观");
         LinearLayout look = newGroup();
-        styleValue = pickerRow(look, 0, 3, R.drawable.ic_lyrics, "歌词样式",
+        styleRow = pickerRow(look, 0, 4, R.drawable.ic_lyrics, "歌词样式",
                 RearSettings.styleLabel(settings.style), this::showStyleSheet);
-        backgroundValue = pickerRow(look, 1, 3, R.drawable.ic_background, "动态背景",
+        tuningRow = pickerRow(look, 1, 4, R.drawable.ic_tune, "样式专属参数",
+                tuningSummary(), this::showStyleTuningSheet);
+        backgroundRow = pickerRow(look, 2, 4, R.drawable.ic_background, "动态背景",
                 RearSettings.backgroundLabel(settings.background), this::showBackgroundSheet);
-        fpsValue = pickerRow(look, 2, 3, R.drawable.ic_fps, "刷新率上限",
+        fpsRow = pickerRow(look, 3, 4, R.drawable.ic_fps, "刷新率上限",
                 fpsLabel(settings.fps), this::showFpsSheet);
         column.addView(look, matchWrap(0));
 
@@ -240,29 +298,36 @@ public class MainActivity extends Activity {
             }
         });
 
-        sectionTitle(column, "显示");
+        sectionTitle(column, "显示与交互");
         LinearLayout display = newGroup();
-        translationSwitch = toggleRow(display, 0, 4, R.drawable.ic_translate, "显示译文",
+        translationSwitch = toggleRow(display, 0, 5, R.drawable.ic_translate, "显示译文",
                 "逐行显示翻译文本", settings.showTranslation, value -> {
                     settings = settings.withShowTranslation(value);
                     persist();
                     refreshPreview();
                 });
-        doubleTapSwitch = toggleRow(display, 1, 4, R.drawable.ic_double_tap, "双击切换样式",
-                "在背屏上双击循环风格", settings.doubleTapSwitchStyle, value -> {
-                    settings = settings.withDoubleTapSwitchStyle(value);
+        reducedMotionSwitch = toggleRow(display, 1, 5, R.drawable.ic_motion_off, "静态省电模式",
+                "停止背景与歌词持续动效以省电", settings.reducedMotion, value -> {
+                    settings = settings.withReducedMotion(value);
                     persist();
                     refreshPreview();
                 });
-        aodSwitch = toggleRow(display, 2, 4, R.drawable.ic_aod, "息屏 AOD 降帧",
+        aodSwitch = toggleRow(display, 2, 5, R.drawable.ic_aod, "息屏 AOD 降帧",
                 "仅息屏时降级动效", settings.aodEnabled, value -> {
                     settings = settings.withAodEnabled(value);
                     persist();
                     refreshPreview();
                 });
-        controlsSwitch = toggleRow(display, 3, 4, R.drawable.ic_controls, "显示原生播控按钮",
-                "在背屏底部绘制播放控制", settings.showNativeControls, value -> {
+        controlsSwitch = toggleRow(display, 3, 5, R.drawable.ic_controls, "右下角播放按钮",
+                "轻点播控，长按展开上下曲", settings.showNativeControls, value -> {
                     settings = settings.withShowNativeControls(value);
+                    persist();
+                    refreshPreview();
+                    syncDependentControls();
+                });
+        autoHideSwitch = toggleRow(display, 4, 5, R.drawable.ic_auto_hide, "播放按钮自动隐藏",
+                "轻点背屏显隐，3.5 秒后自动收起", settings.autoHideControls, value -> {
+                    settings = settings.withAutoHideControls(value);
                     persist();
                     refreshPreview();
                 });
@@ -288,13 +353,13 @@ public class MainActivity extends Activity {
         row.addView(title, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView scope = Ui.text(this, "subscreencenter", 11f, colors.onPrimaryContainer,
-                Ui.medium());
-        scope.setLetterSpacing(0.02f);
-        scope.setBackground(Ui.pill(this, colors.primaryContainer, 18f));
-        scope.setGravity(Gravity.CENTER);
-        scope.setPadding(Ui.dp(this, 11), Ui.dp(this, 5), Ui.dp(this, 11), Ui.dp(this, 5));
-        row.addView(scope);
+        statusPill = Ui.text(this, "等待激活", 11f, colors.onPrimaryContainer, Ui.medium());
+        statusPill.setLetterSpacing(0.02f);
+        statusPill.setGravity(Gravity.CENTER);
+        statusPill.setPadding(Ui.dp(this, 11), Ui.dp(this, 5), Ui.dp(this, 11), Ui.dp(this, 5));
+        statusPill.setOnClickListener(v -> showStatusSheet());
+        syncStatusPill();
+        row.addView(statusPill);
         return row;
     }
 
@@ -319,9 +384,9 @@ public class MainActivity extends Activity {
         group.addView(row, params);
     }
 
-    /** Returns the value/subtitle view so callers can refresh it after a sheet pick. */
-    private TextView pickerRow(LinearLayout group, int index, int total, int iconRes,
-                               String title, String value, Runnable onClick) {
+    /** Returns the row and its value/subtitle view so callers can refresh it after a sheet pick. */
+    private PickerRow pickerRow(LinearLayout group, int index, int total, int iconRes,
+                                String title, String value, Runnable onClick) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -353,7 +418,7 @@ public class MainActivity extends Activity {
         row.addView(chevron, chevronParams);
 
         addRow(group, index, row);
-        return valueView;
+        return new PickerRow(row, valueView);
     }
 
     private Md3Switch toggleRow(LinearLayout group, int index, int total, int iconRes,
@@ -477,7 +542,25 @@ public class MainActivity extends Activity {
 
     // ---------------------------------------------------------------- sheets
 
+    private void dismissSheet() {
+        if (sheet != null) {
+            if (sheet.isShowing()) {
+                sheet.dismiss();
+            }
+            sheet = null;
+        }
+    }
+
+    private void showStatusSheet() {
+        dismissSheet();
+        sheet = StatusSheet.show(this, colors, SettingsStore.loadStatus(this), () -> {
+            hookStatus = SettingsStore.loadStatus(this);
+            syncStatusPill();
+        });
+    }
+
     private void showStyleSheet() {
+        dismissSheet();
         final List<String> labels = new ArrayList<>();
         for (String style : RearSettings.STYLES) {
             labels.add(RearSettings.styleLabel(style));
@@ -487,13 +570,25 @@ public class MainActivity extends Activity {
             settings = settings.withStyle(RearSettings.STYLES.get(index));
             persist();
             refreshPreview();
-            if (styleValue != null) {
-                styleValue.setText(labels.get(index));
+            syncDependentControls();
+            if (styleRow != null) {
+                styleRow.value.setText(labels.get(index));
             }
         });
     }
 
+    private void showStyleTuningSheet() {
+        dismissSheet();
+        sheet = StyleTuningSheet.show(this, colors, settings, json -> {
+            settings = settings.withTuningsJson(json);
+            persist();
+            refreshPreview();
+            syncDependentControls();
+        });
+    }
+
     private void showBackgroundSheet() {
+        dismissSheet();
         final List<String> labels = new ArrayList<>();
         for (String background : RearSettings.BACKGROUNDS) {
             labels.add(RearSettings.backgroundLabel(background));
@@ -503,13 +598,14 @@ public class MainActivity extends Activity {
             settings = settings.withBackground(RearSettings.BACKGROUNDS.get(index));
             persist();
             refreshPreview();
-            if (backgroundValue != null) {
-                backgroundValue.setText(labels.get(index));
+            if (backgroundRow != null) {
+                backgroundRow.value.setText(labels.get(index));
             }
         });
     }
 
     private void showFpsSheet() {
+        dismissSheet();
         List<String> labels = new ArrayList<>();
         labels.add("30 fps · 省电");
         labels.add("60 fps · 顺滑");
@@ -518,8 +614,8 @@ public class MainActivity extends Activity {
             settings = settings.withFps(index == 1 ? 60 : 30);
             persist();
             refreshPreview();
-            if (fpsValue != null) {
-                fpsValue.setText(fpsLabel(settings.fps));
+            if (fpsRow != null) {
+                fpsRow.value.setText(fpsLabel(settings.fps));
             }
         });
     }
@@ -528,14 +624,14 @@ public class MainActivity extends Activity {
 
     private void syncControls() {
         binding = true;
-        if (styleValue != null) {
-            styleValue.setText(RearSettings.styleLabel(settings.style));
+        if (styleRow != null) {
+            styleRow.value.setText(RearSettings.styleLabel(settings.style));
         }
-        if (backgroundValue != null) {
-            backgroundValue.setText(RearSettings.backgroundLabel(settings.background));
+        if (backgroundRow != null) {
+            backgroundRow.value.setText(RearSettings.backgroundLabel(settings.background));
         }
-        if (fpsValue != null) {
-            fpsValue.setText(fpsLabel(settings.fps));
+        if (fpsRow != null) {
+            fpsRow.value.setText(fpsLabel(settings.fps));
         }
         if (scaleBar != null) {
             scaleBar.setProgress(Math.round((settings.textScale - 0.7f) * 100f));
@@ -552,8 +648,8 @@ public class MainActivity extends Activity {
         if (translationSwitch != null) {
             translationSwitch.setChecked(settings.showTranslation, false);
         }
-        if (doubleTapSwitch != null) {
-            doubleTapSwitch.setChecked(settings.doubleTapSwitchStyle, false);
+        if (reducedMotionSwitch != null) {
+            reducedMotionSwitch.setChecked(settings.reducedMotion, false);
         }
         if (aodSwitch != null) {
             aodSwitch.setChecked(settings.aodEnabled, false);
@@ -561,7 +657,28 @@ public class MainActivity extends Activity {
         if (controlsSwitch != null) {
             controlsSwitch.setChecked(settings.showNativeControls, false);
         }
+        if (autoHideSwitch != null) {
+            autoHideSwitch.setChecked(settings.autoHideControls, false);
+        }
         binding = false;
+        syncDependentControls();
+    }
+
+    private void syncDependentControls() {
+        if (tuningRow != null) {
+            tuningRow.value.setText(tuningSummary());
+        }
+        if (autoHideSwitch != null && autoHideSwitch.getParent() instanceof View) {
+            View row = (View) autoHideSwitch.getParent();
+            boolean enabled = settings.showNativeControls;
+            row.setEnabled(enabled);
+            row.setAlpha(enabled ? 1f : 0.45f);
+        }
+    }
+
+    private String tuningSummary() {
+        return settings.hasCustomTuning(settings.style)
+                ? "已自定义参数" : "默认参数 · 调整当前样式细节";
     }
 
     private void persist() {
@@ -589,6 +706,16 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         params.topMargin = Ui.dp(this, topMarginDp);
         return params;
+    }
+
+    private static final class PickerRow {
+        final View row;
+        final TextView value;
+
+        PickerRow(View row, TextView value) {
+            this.row = row;
+            this.value = value;
+        }
     }
 
     private interface ValueListener {

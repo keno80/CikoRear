@@ -20,24 +20,18 @@ public final class SettingsStore {
 
     private static final String TAG = "CikoRear";
     private static final String FILE_NAME = "rear_settings.json";
+    private static final String STATUS_FILE_NAME = "hook_status.json";
 
     private SettingsStore() {
     }
 
     public static synchronized RearSettings load(Context context) {
-        if (context == null) {
+        JSONObject json = readJson(context, FILE_NAME);
+        if (json == null) {
             return RearSettings.defaults();
         }
-        File file = new File(context.getFilesDir(), FILE_NAME);
-        if (!file.isFile()) {
-            return RearSettings.defaults();
-        }
-        try (InputStream in = new FileInputStream(file)) {
-            String text = readAll(in);
-            if (text.isEmpty()) {
-                return RearSettings.defaults();
-            }
-            return RearSettings.fromJson(new JSONObject(text));
+        try {
+            return RearSettings.fromJson(json);
         } catch (Throwable t) {
             Log.w(TAG, "settings load failed: " + t);
             return RearSettings.defaults();
@@ -45,27 +39,71 @@ public final class SettingsStore {
     }
 
     public static synchronized void save(Context context, RearSettings settings) {
-        if (context == null || settings == null) {
+        if (settings == null) {
             return;
         }
-        File target = new File(context.getFilesDir(), FILE_NAME);
+        writeJson(context, FILE_NAME, settings.toJson().toString());
+    }
+
+    public static synchronized HookStatus loadStatus(Context context) {
+        JSONObject json = readJson(context, STATUS_FILE_NAME);
+        if (json == null) {
+            return HookStatus.empty();
+        }
+        try {
+            return HookStatus.fromJson(json);
+        } catch (Throwable t) {
+            Log.w(TAG, "hook status load failed: " + t);
+            return HookStatus.empty();
+        }
+    }
+
+    public static synchronized void saveStatus(Context context, HookStatus status) {
+        if (status == null) {
+            return;
+        }
+        writeJson(context, STATUS_FILE_NAME, status.toJson().toString());
+    }
+
+    private static JSONObject readJson(Context context, String fileName) {
+        if (context == null) {
+            return null;
+        }
+        File file = new File(context.getFilesDir(), fileName);
+        if (!file.isFile()) {
+            return null;
+        }
+        try (InputStream in = new FileInputStream(file)) {
+            String text = readAll(in);
+            return text.isEmpty() ? null : new JSONObject(text);
+        } catch (Throwable t) {
+            Log.w(TAG, fileName + " load failed: " + t);
+            return null;
+        }
+    }
+
+    private static void writeJson(Context context, String fileName, String text) {
+        if (context == null) {
+            return;
+        }
+        File target = new File(context.getFilesDir(), fileName);
         File temp = new File(target.getPath() + ".tmp");
         try {
             try (FileOutputStream out = new FileOutputStream(temp)) {
-                out.write(settings.toJson().toString().getBytes("UTF-8"));
+                out.write(text.getBytes("UTF-8"));
                 out.flush();
                 out.getFD().sync();
             }
             if (!temp.renameTo(target)) {
                 // renameTo is atomic on the same filesystem; fall back to a plain overwrite.
                 try (FileOutputStream out = new FileOutputStream(target)) {
-                    out.write(settings.toJson().toString().getBytes("UTF-8"));
+                    out.write(text.getBytes("UTF-8"));
                 }
                 //noinspection ResultOfMethodCallIgnored
                 temp.delete();
             }
         } catch (Throwable t) {
-            Log.w(TAG, "settings save failed: " + t);
+            Log.w(TAG, fileName + " save failed: " + t);
         }
     }
 
